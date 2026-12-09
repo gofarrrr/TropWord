@@ -1,0 +1,934 @@
+/**
+ * R3: the editing window behind `LEXDOCX_UI=folio` (docs/PLAN-folio.md §1, protocol points 2–7).
+ * - folio's DocxEditor in suggesting mode, the lawyer as author; Polish messages through IntlProvider;
+ * - accept/reject live only in the LexDocx panel (decision 2): folio's buttons are hidden and the hub refuses a save
+ *   that decides a change (plan B).
+ * R3b: the save/flush/reload/conflict logic lives in `folio-sync.ts` (tested without a browser); this component only
+ * wires folio's editor and the hub client to it.
+ * R3d: the guarantee is the content check in `folio-sync.ts` (the ProseMirror document is the snapshot). While hub
+ * bytes are installed editing is also turned off (second layer): the editing view is made non-editable, native
+ * beforeinput/paste/drop/keydown are refused in the capture phase, and a transparent cover blocks the toolbar and
+ * context menu.
+ * R3e: headers and footers are read-only in the window (folio's showHeaderFooterEditing=false; owner answer 6: the
+ * lawyer does not edit them here), because the content check guards the body only; a visible hint says so. While hub
+ * bytes are installed the status line says so, and every keystroke refused in that time is reported visibly.
+ * R3f (Sol's review of R3e):
+ * - allow-list: only the main body (paragraphs and table cells) is editable. A double-click on anything else (header,
+ *   footer, empty header/footer slot, footnote, endnote, page margin) never reaches folio, edits aimed at a non-body
+ *   editing surface are refused, and the save path refuses any package that changes a part other than the body
+ *   (folio-sync.ts, story-guard.ts);
+ * - one choke point (capture listener on the document) sees every input type (keys, beforeinput without a key, IME
+ *   commit, paste, cut, drop) in every state where input is refused (initial fetch, load of assistant changes) and
+ *   counts it; outside those states it marks the window as having unsaved edits at once;
+ * - the window is left (document switch, reload) only after `leave()` saved pending edits and the hub answered;
+ * - after a load the caret goes back to its paragraph (paraId) and offset; if that is not possible a notice says so.
+ * R3g: from the moment a document switch is committed until it ends, the window is frozen (`freeze`/`unfreeze`): the
+ * same choke point refuses and counts input into the old document, and the status line says why.
+ * R3n (owner decision D3):
+ * - D3a + B1: while an assistant operation is loaded (FolioSync's hold, usually under 1 s) the choke point queues the
+ *   lawyer's input instead of refusing it; when the hold ends it is typed at the caret as real input (text as pasted
+ *   plain text, Enter/Backspace/Delete/Tab and shortcuts as key events), so it is tracked under the lawyer's name. Only
+ *   what cannot be typed back (a drop, a cut, an IME composition, a key the editor ignores, a caret that could not
+ *   return) is counted and reported;
+ * - D3b: the answer to editor:flush names the caret paragraph (paraId) while the lawyer is active in the window (input
+ *   or a click within CARET_IDLE_MS); the hub refuses the assistant's propose_* there;
+ * - D3c: on a conflict the lawyer's unsaved paragraph edits are shown next to the hub's new version; one click installs
+ *   the new version and types the edits of paragraphs it did not change; the rest stays listed for retyping.
+ */
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { IntlProvider } from 'use-intl';
+import { TextSelection } from 'prosemirror-state';
+import { DocxEditor, type DocxEditorRef } from '@stll/folio-react';
+import { messages as plMessages } from '@stll/folio-react/messages/pl';
+import '@stll/folio-react/editor.css';
+import { hubClient, type HubWsEvent } from '../api/hub-client';
+import type { WorkMode } from '../core/types';
+import { FolioSync, type SyncView } from './folio-sync';
+import { CONFLICT_EDITS_TITLE, CONFLICT_LEFTOVER_MESSAGE, conflictEdits, docxParagraphTexts, textDiff, type ConflictEdit } from './conflict-edits';
+import { docxDirtyParagraphs } from './dirty-paragraphs';
+import { heldTexts, replayHeld, targetOf, withUnplaced, type HeldInput, type HeldItem, type ReplayIo, type ReplayView } from './held-replay';
+
+export { AUTOSAVE_IDLE_MS } from './folio-sync';
+
+export interface FolioDocumentViewHandle {
+  scrollToParaId(paraId: string): boolean;
+  /** Saves pending edits and waits for the hub (R3f item B); false: the window must not be left. */
+  leave(): Promise<boolean>;
+  /** R-WC3: exports the live in-window .docx bytes (including edits not yet accepted by the hub after an external disk change). */
+  exportCurrentBytes(): Promise<Uint8Array | null>;
+  /** R3g: a document switch is committed: input into this window is refused and counted until `unfreeze`. */
+  freeze(): void;
+  /** R3g: the switch ended. Returns the inputs refused meanwhile; `report`: show them in this window (it stays). */
+  unfreeze(report: boolean): number;
+}
+
+
+interface Props {
+  docId: string;
+  mode?: WorkMode;
+  lawyerAuthor: string;
+  onNotice(message: string, kind?: 'info' | 'error'): void;
+  /** R3h: the window's input choke point is listening (the app's connecting-screen counter can stop). */
+  onInputGuard?(): void;
+}
+
+/** The part of folio's ProseMirror view the window uses (the document is immutable: a new object on every change). */
+interface PmNode {
+  eq(other: PmNode): boolean;
+  isTextblock: boolean;
+  isText?: boolean;
+  text?: string;
+  marks?: ReadonlyArray<{ type: { name: string } }>;
+  attrs: { paraId?: string | null };
+  content: { size: number };
+  textBetween(from: number, to: number, blockSeparator?: string, leafText?: string): string;
+  descendants(fn: (node: PmNode, pos: number) => boolean | void): void;
+}
+interface PmView {
+  state: {
+    doc: PmNode;
+    selection: { head: number; $head: { depth: number; node(depth: number): PmNode; start(depth: number): number } };
+    tr: { setSelection(selection: unknown): unknown };
+  };
+  editable: boolean;
+  dom: HTMLElement;
+  setProps(props: { editable?: () => boolean }): void;
+  dispatch(tr: unknown): void;
+  focus(): void;
+  hasFocus(): boolean;
+}
+
+/** R3p B1: held text not typed yet, per document, for this browser tab (survives a document switch and a reload). */
+const UNPLACED_KEY = (docId: string) => `lexdocx:unplaced:${docId}`;
+function readUnplaced(docId: string): string[] {
+  try {
+    const value: unknown = JSON.parse(window.sessionStorage.getItem(UNPLACED_KEY(docId)) ?? '[]');
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function writeUnplaced(docId: string, texts: string[]): void {
+  try {
+    if (texts.length) window.sessionStorage.setItem(UNPLACED_KEY(docId), JSON.stringify(texts));
+    else window.sessionStorage.removeItem(UNPLACED_KEY(docId));
+  } catch {
+    // storage refused (private window): the window's own list (unplaced) still shows the text
+  }
+}
+
+/** R3o B2: held input is typed back as the lawyer's input: text as pasted plain text, keys as key events. */
+const replayIo = (current: PmView): ReplayIo => ({
+  typeText: (_view, text) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    current.dom.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  },
+  pressKey: (_view, key) => {
+    current.dom.dispatchEvent(new KeyboardEvent('keydown', { ...key, bubbles: true, cancelable: true }));
+  },
+});
+
+/** R3o S2: keys that move the caret; among held input they cannot be replayed in order, so they are reported. */
+const NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+
+export const UNPLACED_INPUT_MESSAGE =
+  'Tekstu wpisanego podczas wczytywania zmian Asystenta nie wpisano, bo miejsce, w którym był pisany, zmieniło się albo zniknęło (okno nie wpisuje go nigdzie indziej). Skopiuj go i wpisz ręcznie:';
+
+export const LEFT_DURING_HOLD_MESSAGE = (texts: string[]) =>
+  `Dokument zamknięto lub przełączono, zanim okno wpisało tekst wpisany podczas wczytywania zmian Asystenta. Tego tekstu nie zapisano; skopiuj go i wpisz ponownie: „${texts.join(' / ')}”.`;
+
+export const COMPARISON_CHANGED_MESSAGE =
+  'Treść okna albo wersja w Hubie zmieniła się po pokazaniu porównania, więc niczego nie przeniesiono. Porównanie odświeżono: sprawdź je i kliknij „Przenieś moje poprawki” ponownie.';
+
+/** R3n D3b: the caret paragraph is reported to the hub only within this time after the lawyer's last input or click. */
+export const CARET_IDLE_MS = 60_000;
+
+/** Finds the textblock with this paraId: the node and the position right inside it. */
+function paragraphByParaId(view: PmView, paraId: string): { node: PmNode; start: number } | null {
+  let found: { node: PmNode; start: number } | null = null;
+  view.state.doc.descendants((node, pos) => {
+    if (found) return false;
+    if (node.isTextblock && node.attrs.paraId === paraId) {
+      found = { node, start: pos + 1 };
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+/**
+ * R3n D3c: types one moved edit into the paragraph with this paraId, as the lawyer's input (selection, then pasted
+ * text or Backspace), only when its text (tracked deletions left out) is still `base`. False when it cannot.
+ */
+function typeEdit(view: PmView, paraId: string, base: string, mine: string): boolean {
+  const para = paragraphByParaId(view, paraId);
+  if (!para) return false;
+  const { node, start } = para;
+  const pieces: Array<{ at: number; text: string }> = [];
+  node.descendants((child, pos) => {
+    if (child.isText && !(child.marks ?? []).some((mark) => mark.type.name === 'deletion')) pieces.push({ at: start + pos, text: child.text ?? '' });
+    return true;
+  });
+  if (pieces.map((piece) => piece.text).join('') !== base) return false;
+  const position = (offset: number) => {
+    let seen = 0;
+    for (const piece of pieces) {
+      const end = seen + piece.text.length;
+      if (offset <= end) return piece.at + (offset - seen);
+      seen = end;
+    }
+    return pieces.length ? pieces[pieces.length - 1].at + pieces[pieces.length - 1].text.length : start;
+  };
+  const diff = textDiff(base, mine);
+  const from = position(diff.from);
+  const to = diff.to === diff.from ? from : position(diff.to);
+  try {
+    view.focus();
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc as never, from, to)));
+    if (diff.insert) {
+      const data = new DataTransfer();
+      data.setData('text/plain', diff.insert);
+      view.dom.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    } else if (to > from) {
+      view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', keyCode: 8, bubbles: true, cancelable: true }));
+    }
+  } catch {
+    return false;
+  }
+  // R3o S4: the paragraph must now read as the lawyer's version (tracked deletions left out), else it is reported.
+  const after = paragraphByParaId(view, paraId);
+  if (!after) return false;
+  let text = '';
+  after.node.descendants((child) => {
+    if (child.isText && !(child.marks ?? []).some((mark) => mark.type.name === 'deletion')) text += child.text ?? '';
+    return true;
+  });
+  return text === mine;
+}
+
+/** Native events seen by the single input choke point (capture phase, before folio sees them). */
+const INPUT_EVENTS = ['beforeinput', 'keydown', 'keyup', 'keypress', 'paste', 'cut', 'drop', 'dragover', 'compositionstart', 'compositionend', 'contextmenu'] as const;
+/** Refused (not counted) while input is refused: they start no edit of their own. */
+const REFUSE_ONLY = new Set(['keyup', 'keypress', 'dragover', 'compositionstart', 'contextmenu']);
+const CLICK_EVENTS = ['mousedown', 'mouseup', 'click', 'dblclick'] as const;
+
+/** R3f allow-list: what is not the main body of the document (read-only in the window). */
+const NON_BODY = '[data-note-kind], .layout-page-header, .layout-page-footer, [data-hf-slot-kind], [data-hf-r-id], [data-hf-rid]';
+const isNonBody = (target: Element) => !!target.closest(NON_BODY) || (!!target.closest('.layout-page') && !target.closest('.layout-page-content'));
+
+/** Where the caret is: its paragraph (paraId), the offset in it and the text before it. */
+interface Caret { paraId: string; offset: number; prefix: string }
+
+function caretOf(view: PmView): Caret | null {
+  const { selection } = view.state;
+  const $head = selection.$head;
+  for (let depth = $head.depth; depth > 0; depth--) {
+    const node = $head.node(depth);
+    if (node.isTextblock && node.attrs.paraId) {
+      const offset = selection.head - $head.start(depth);
+      return { paraId: node.attrs.paraId, offset, prefix: node.textBetween(0, offset, '\n', ' ') };
+    }
+  }
+  return null;
+}
+
+/** Puts the caret back; false when its paragraph is gone or the text before the caret changed. */
+function restoreCaret(view: PmView, caret: Caret): boolean {
+  let start = -1;
+  let para: PmNode | null = null;
+  view.state.doc.descendants((node, pos) => {
+    if (para) return false;
+    if (node.isTextblock && node.attrs.paraId === caret.paraId) {
+      para = node;
+      start = pos + 1;
+      return false;
+    }
+    return true;
+  });
+  const found = para as PmNode | null;
+  if (!found || caret.offset > found.content.size || found.textBetween(0, caret.offset, '\n', ' ') !== caret.prefix) return false;
+  try {
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc as never, start + caret.offset)));
+    view.focus();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const CARET_MOVED_MESSAGE = 'Po wczytaniu zmian Asystenta kursor nie mógł wrócić na swoje miejsce (akapit, w którym był, zmienił się albo zniknął). Kliknij w tekst w miejscu, w którym chcesz pisać.';
+
+export const DROPPED_INPUT_MESSAGE = (count: number) =>
+  `Nie przyjęto znaków wpisanych podczas wczytywania dokumentu lub zmian Asystenta (liczba odrzuconych naciśnięć klawiszy, wpisanych tekstów, wklejeń lub upuszczeń: ${count}). Sprawdź tekst i wpisz je ponownie.`;
+
+export const HOLDING_MESSAGE = 'Wczytywanie zmian Asystenta… To, co teraz wpiszesz, pojawi się w tekście zaraz po wczytaniu.';
+
+export const READ_ONLY_HINT = 'Edycja: treść główna i tabele; nagłówki, stopki i przypisy tylko do odczytu.';
+
+/**
+ * R3i item 2: folio's "Lista punktowana" is hidden. folio counts a list level with w:numFmt="none" as a bullet level
+ * (isBulletLevel in @stll/folio-core docx/numberingParser.js), so in documents whose numbering already has such a
+ * list (LibreOffice's outline list, e.g. all synthetic fixtures) the button reuses it: the window shows a bullet
+ * list, the saved paragraph has no bullet (docs/review/runda-r3.md, R3i). Numbered lists are not affected.
+ */
+export const BULLET_HINT = 'Zamiast punktorów użyj listy numerowanej.';
+
+/**
+ * R3i item 2: the caret is collapsed in a body paragraph whose text before it (deleted text left out) is exactly "-"
+ * or "*", i.e. the space typed next would start folio's bullet list autoformat.
+ */
+function bulletMarkerBeforeCaret(surface: Element): boolean {
+  const selection = window.getSelection();
+  if (!selection || !selection.isCollapsed || !selection.anchorNode || !surface.contains(selection.anchorNode)) return false;
+  const anchor = selection.anchorNode instanceof Element ? selection.anchorNode : selection.anchorNode.parentElement;
+  const paragraph = anchor?.closest('p');
+  if (!paragraph || !surface.contains(paragraph)) return false;
+  const range = document.createRange();
+  range.setStart(paragraph, 0);
+  range.setEnd(selection.anchorNode, selection.anchorOffset);
+  const before = range.cloneContents();
+  before.querySelectorAll('del, [class*="delet"], [data-deletion], [contenteditable="false"]').forEach((node) => node.remove());
+  return /^[-*]$/.test((before.textContent ?? '').replace(/​/g, ''));
+}
+
+const sameDoc = (a: unknown, b: unknown) => a === b || (!!a && !!b && (a as PmNode).eq(b as PmNode));
+
+const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(function FolioDocumentView(
+  { docId, mode = 'review', lawyerAuthor, onNotice, onInputGuard },
+  handle,
+) {
+  const editorRef = useRef<DocxEditorRef>(null);
+  const pmView = useRef<PmView | null>(null);
+  const wrapper = useRef<HTMLDivElement>(null);
+  /** Input is refused from the start (initial fetch) until the editor is attached, and while hub bytes load. */
+  const inputBlocked = useRef(true);
+  const [caretMoved, setCaretMoved] = useState(false);
+  const [readOnlyTouched, setReadOnlyTouched] = useState(false);
+  const [noteDismissed, setNoteDismissed] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  /** R3g: a document switch is in progress (input refused, counted, reported by whoever ends the switch). */
+  const frozen = useRef(false);
+  const [switching, setSwitching] = useState(false);
+  /** Keystrokes, pastes and drops refused while hub bytes were installed (R3e: never silently). */
+  const droppedInput = useRef(0);
+  const [dropped, setDropped] = useState(0);
+  const scrollTop = useRef(0);
+  const [initial, setInitial] = useState<ArrayBuffer | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [view, setView] = useState<SyncView>({ status: 'saved', conflict: null, revision: 0 });
+  const onInputGuardRef = useRef(onInputGuard);
+  onInputGuardRef.current = onInputGuard;
+  const noticeRef = useRef(onNotice);
+  noticeRef.current = onNotice;
+  /** R3n D3a: input held during an assistant operation, typed when the hold ends (R3o B2: with where it was typed). */
+  const held = useRef<HeldItem[]>([]);
+  /** R3o B2: held text that could not be typed where it was typed (shown for copying, never typed elsewhere). */
+  const [unplaced, setUnplaced] = useState<string[]>(() => readUnplaced(docId));
+  const unplacedRef = useRef(unplaced);
+  unplacedRef.current = unplaced;
+  /**
+   * R3p B1: held text that was not typed is kept per document in sessionStorage until the lawyer dismisses it, so a
+   * document switch or a reload of the tab does not lose it: the panel shows it again when the document is opened.
+   */
+  const keepUnplaced = (texts: string[], report: boolean) => {
+    if (texts.length === 0) return;
+    // R3p-B1b: the list in this window is kept first; storage only mirrors it (it may refuse to store).
+    const next = withUnplaced(unplacedRef.current, readUnplaced(docId), texts);
+    unplacedRef.current = next;
+    setUnplaced(next);
+    writeUnplaced(docId, next);
+    if (report) noticeRef.current(LEFT_DURING_HOLD_MESSAGE(texts), 'error');
+  };
+  const dismissUnplaced = () => {
+    writeUnplaced(docId, []);
+    setUnplaced([]);
+  };
+  /** R3o B4: the content the shown comparison was made from. */
+  const compared = useRef<unknown>(null);
+  /** R3p B4: the hub revision the shown comparison was made against (the only one "move my edits" installs). */
+  const comparedRevision = useRef(0);
+  /** R3n D3b: time of the lawyer's last input or click in the window. */
+  const lastActivity = useRef(0);
+  /** R3n D3c: the lawyer's unsaved edits next to the hub's version (shown on a conflict, and what was not moved). */
+  const [edits, setEdits] = useState<{ list: ConflictEdit[]; moved: number | null } | null>(null);
+  /** The body's editing view, looked up each time (folio may create a new one when it loads a document). */
+  const bodyView = () => (editorRef.current?.getEditorRef()?.getView() as unknown as PmView | null | undefined) ?? pmView.current;
+  /** R3n D3b: the caret paragraph while the lawyer is active in the window (focused, input or click recently). */
+  const activeCaretParaId = (): string | null => {
+    const current = bodyView();
+    // R3o S3: a background tab or another window in front is not active, although its editor keeps the focus.
+    if (!current || document.visibilityState !== 'visible' || !document.hasFocus() || !current.hasFocus()
+      || Date.now() - lastActivity.current > CARET_IDLE_MS) return null;
+    return caretOf(current)?.paraId ?? null;
+  };
+  const caretRef = useRef(activeCaretParaId);
+  caretRef.current = activeCaretParaId;
+
+  const sync = useMemo(() => new FolioSync(
+    {
+      getWorkingCopy: () => hubClient.getWorkingCopy(docId),
+      editorSave: (base, bytes) => hubClient.editorSave(docId, base, bytes),
+      ack: (flushId, pending) => hubClient.acknowledgeFlush(docId, flushId, pending, caretRef.current()),
+    },
+    { set: (fn, ms) => window.setTimeout(fn, ms), clear: (h) => window.clearTimeout(h as number) },
+    (next) => {
+      setView((prev) => {
+        if (next.conflict && next.conflict.reason !== prev.conflict?.reason) noticeRef.current(next.conflict.reason, 'error');
+        return next;
+      });
+    },
+    (message) => window.confirm(message),
+    undefined,
+    undefined,
+    lawyerAuthor,
+  ), [docId]);
+
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
+  /** R3o B1/B2: types the held input (set up with the editor); `leaving`: whatever cannot be typed now is reported. */
+  const replayRef = useRef<(leaving?: boolean) => void>(() => undefined);
+
+  useImperativeHandle(handle, () => ({
+    scrollToParaId: (paraId: string) => {
+      const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const keepOutsideEditor = !prevActive?.closest?.('.ProseMirror');
+      const ok = editorRef.current?.scrollToParaId(paraId) ?? false;
+      if (ok && keepOutsideEditor) {
+        // Folio's scrollToParaId focuses the hidden ProseMirror in a requestAnimationFrame callback.
+        // Queue our rAF strictly after it so keyboard review stays outside the document unless the user focused it.
+        // Note: calling .focus() on document.body (or any non-focusable element) is a no-op and leaves focus in
+        // .ProseMirror, so always blur .ProseMirror if focus did not leave it.
+        const restoreOutsideEditor = () => {
+          if (!document.activeElement?.closest?.('.ProseMirror')) return;
+          if (
+            prevActive &&
+            prevActive !== document.body &&
+            prevActive !== document.documentElement &&
+            prevActive.isConnected &&
+            !prevActive.closest('.ProseMirror')
+          ) {
+            prevActive.focus({ preventScroll: true });
+          }
+          if (document.activeElement?.closest?.('.ProseMirror')) {
+            (document.activeElement as HTMLElement).blur();
+          }
+        };
+        restoreOutsideEditor();
+        window.requestAnimationFrame(restoreOutsideEditor);
+      }
+      return ok;
+    },
+    leave: () => syncRef.current.leave(),
+    exportCurrentBytes: async () => {
+      const buf = await editorRef.current?.save();
+      return buf ? new Uint8Array(buf) : null;
+    },
+    freeze: () => {
+      // R3o B1: a switch during a hold: what was held is typed now if the editor takes input (the switch then saves it
+      // before the window is left), the rest is shown to the lawyer, never dropped silently.
+      replayRef.current(true);
+      frozen.current = true;
+      setSwitching(true);
+    },
+    unfreeze: (report: boolean) => {
+      frozen.current = false;
+      setSwitching(false);
+      const refused = droppedInput.current;
+      droppedInput.current = 0;
+      if (report && refused > 0) setDropped((count) => count + refused);
+      return refused;
+    },
+  }), []);
+
+  useEffect(() => {
+    hubClient.watchDocument(docId, { flush: true });
+    void sync.initialLoad().then(setInitial).catch((error: unknown) =>
+      setLoadError(error instanceof Error ? error.message : 'Nie udało się pobrać kopii roboczej z Hubu.'));
+    return () => {
+      hubClient.watchDocument(null);
+      sync.dispose();
+    };
+  }, [docId, sync]);
+
+  useEffect(() => {
+    if (!initial) return;
+    // folio defers its editing view until the first interaction; the content snapshot needs it now.
+    editorRef.current?.ensureEditorView({ focus: false });
+    // Every view turned off for a load is turned on again (folio may have created a new view meanwhile).
+    const disabled = new Set<PmView>();
+    const setEditable = (on: boolean) => {
+      inputBlocked.current = !on;
+      if (!on) {
+        const current = bodyView();
+        if (current) disabled.add(current);
+      } else {
+        const current = bodyView();
+        if (current) disabled.add(current);
+      }
+      for (const view of disabled) view.setProps({ editable: () => on });
+      if (on) disabled.clear();
+      setInstalling(!on);
+      if (on && !frozen.current && droppedInput.current > 0) {
+        const refused = droppedInput.current; // read now: the state updater runs later
+        droppedInput.current = 0;
+        setDropped((count) => count + refused);
+      }
+    };
+    sync.attach({
+      save: async () => (await editorRef.current?.save()) ?? null,
+      snapshot: () => bodyView()?.state.doc ?? null,
+      same: sameDoc,
+      load: async (bytes) => {
+        const top = scrollTop.current;
+        const before = bodyView()?.state.doc;
+        const hadFocus = !!document.activeElement?.closest?.('.ProseMirror');
+        const startView = bodyView();
+        const caret = hadFocus && startView ? caretOf(startView) : null;
+        setEditable(false);
+        let installed = false;
+        try {
+          await editorRef.current?.loadDocumentBuffer(bytes);
+          // folio renders the new document after the load resolves: wait until the view shows it (at most 5 s).
+          const started = performance.now();
+          while (bodyView()?.state.doc === before && performance.now() - started < 5000) await nextFrame();
+          const root = editorRef.current?.getScrollRoot();
+          if (root) root.scrollTop = top;
+          installed = true;
+          return bodyView()?.state.doc ?? null;
+        } finally {
+          setEditable(true);
+          // R3o B1: input held while the install ran is typed now if the hold has already ended.
+          if (!syncRef.current.isHolding()) window.setTimeout(() => replayRef.current(), 0);
+          // R3f item D: the lawyer was typing: the caret goes back to its paragraph and offset in the (possibly new)
+          // editing view. If that is not possible the editor is not focused (keys cannot land elsewhere) and a notice
+          // says so.
+          if (hadFocus) {
+            const view = bodyView();
+            const back = installed && !!view && !!caret && restoreCaret(view, caret);
+            if (!back) {
+              (document.activeElement as HTMLElement | null)?.blur?.();
+              setCaretMoved(true);
+            }
+          }
+        }
+      },
+    });
+    // R3n D3a + B1: when the hold ends, the held input is typed at the caret as the lawyer's input. Only what cannot be
+    // typed back is counted and reported (never lost silently).
+    // R3o: the queue is emptied only when the editor takes input (otherwise it waits for the end of the install, which
+    // calls this again); each batch is typed where it was typed (B2); every input must produce an edit, or it is
+    // reported (S2); text that cannot be placed is shown for copying, never typed elsewhere.
+    const replay = (leaving = false) => {
+      if (held.current.length === 0) return;
+      const current = bodyView();
+      if (!current || inputBlocked.current || frozen.current) {
+        if (!leaving) return; // kept: typed after the install
+        // R3p B1: kept for this document (shown when the lawyer comes back to it), and reported now.
+        keepUnplaced(heldTexts(held.current.splice(0)), true);
+        return;
+      }
+      const items = held.current.splice(0);
+      const { lost, refused } = replayHeld(current as unknown as ReplayView, items, replayIo(current));
+      if (refused > 0) setDropped((count) => count + refused);
+      if (lost.length) keepUnplaced(lost, false);
+      sync.onEdit();
+    };
+    replayRef.current = replay;
+    sync.onHeldInput(() => replay());
+    // Input accepted from here on; what was refused during the initial fetch is reported now.
+    setEditable(true);
+    return () => {
+      // R3o B1 / R3p B1: the window closes during a hold: what was held is kept for this document and reported.
+      keepUnplaced(heldTexts(held.current.splice(0)), true);
+      inputBlocked.current = true;
+      replayRef.current = () => undefined;
+      sync.onHeldInput(() => undefined);
+      sync.attach(null);
+    };
+  }, [initial, sync]);
+
+  // R3f item C: the single input choke point (capture phase, on the document, before folio's handlers). It sees every
+  // input type in every state; while input is refused it refuses and counts, otherwise it marks pending edits at once.
+  useEffect(() => {
+    let keyCounted = false; // a counted key is followed by its own beforeinput: count once
+    const refuse = (event: Event) => {
+      // R3h: only the lawyer's input counts (a script's execCommand or synthetic event is not typing).
+      if (!event.isTrusted) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const root = wrapper.current;
+      const surface = target?.closest?.('.ProseMirror') ?? null;
+      // Aimed at the window, not at the LexDocx panel: the page itself, the window, or an editing surface.
+      const aimed = !target || target === document.body || target === document.documentElement
+        || (!!root && root.contains(target)) || !!surface;
+      if (!aimed) return;
+      const key = event instanceof KeyboardEvent ? event.key : '';
+      if (event.type === 'keyup') keyCounted = false;
+      const composing = event instanceof KeyboardEvent && (event.isComposing || key === 'Process');
+      const copy = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && key.toLowerCase() === 'c';
+      let edit = false;
+      if (event.type === 'keydown') {
+        edit = !composing && !copy && (key.length === 1 || key === 'Enter' || key === 'Backspace' || key === 'Delete' || key === 'Tab');
+        keyCounted = edit;
+      } else if (event.type === 'beforeinput') {
+        const input = event as InputEvent;
+        edit = !keyCounted && !input.isComposing && input.inputType !== 'insertCompositionText';
+        keyCounted = false;
+      } else if (event.type === 'compositionend') {
+        edit = !!(event as CompositionEvent).data;
+      } else if (!REFUSE_ONLY.has(event.type)) {
+        edit = true; // paste, cut, drop
+      }
+      // Allow-list: an edit aimed at a non-body editing surface (a footnote or header editor) is refused.
+      const nonBodySurface = !!surface && !!target && isNonBody(target);
+      // An editing surface that does not edit (contenteditable=false) ignores input silently: it is reported too.
+      const deadSurface = !!surface && surface.getAttribute('contenteditable') === 'false';
+      // A key that edits nothing (Escape, an arrow) outside an editing surface belongs to the app (e.g. it closes the
+      // document picker during a switch): it is not refused.
+      if (!edit && !surface) return;
+      if (surface || (!!root && !!target && root.contains(target))) lastActivity.current = Date.now();
+      // R3n D3a + B1: during an assistant operation the input is held (typed when the hold ends), not refused.
+      if (syncRef.current.isHolding() && !frozen.current && !(!!surface && !!target && isNonBody(target))) {
+        const keyboard = event instanceof KeyboardEvent ? event : null;
+        const mod = !!keyboard && (keyboard.metaKey || keyboard.ctrlKey);
+        // Cmd/Ctrl+V: the paste event that follows is held; Cmd/Ctrl+C copies.
+        if (event.type === 'keydown' && mod && ['v', 'c'].includes(key.toLowerCase())) return;
+        // R3o S2: a navigation key moves the caret natively while nothing is held; among held input it cannot be
+        // replayed in order, so it is refused and reported.
+        if (event.type === 'keydown' && NAVIGATION_KEYS.has(key)) {
+          if (held.current.length === 0 && !inputBlocked.current) return;
+          if (event.cancelable) event.preventDefault();
+          event.stopImmediatePropagation();
+          setDropped((count) => count + 1);
+          return;
+        }
+        let hold: HeldInput | null = null;
+        if (event.type === 'keydown' && edit && keyboard) {
+          hold = key.length === 1 && !mod
+            ? { text: key }
+            : { key: { key, code: keyboard.code, keyCode: keyboard.keyCode, shiftKey: keyboard.shiftKey, altKey: keyboard.altKey, metaKey: keyboard.metaKey, ctrlKey: keyboard.ctrlKey } };
+          keyCounted = false;
+        } else if (event.type === 'beforeinput' && edit) {
+          const input = event as InputEvent;
+          if ((input.inputType === 'insertText' || input.inputType === 'insertReplacementText') && input.data) hold = { text: input.data };
+          else if (input.inputType === 'insertParagraph') hold = { key: { key: 'Enter', code: 'Enter', keyCode: 13 } };
+          else if (input.inputType === 'deleteContentBackward') hold = { key: { key: 'Backspace', code: 'Backspace', keyCode: 8 } };
+          else if (input.inputType === 'deleteContentForward') hold = { key: { key: 'Delete', code: 'Delete', keyCode: 46 } };
+        } else if (event.type === 'paste') {
+          const pasted = (event as ClipboardEvent).clipboardData?.getData('text/plain') ?? '';
+          if (pasted) hold = { text: pasted };
+        }
+        if (hold || !edit) {
+          if (event.cancelable) event.preventDefault();
+          event.stopImmediatePropagation();
+          if (hold) {
+            const current = (editorRef.current?.getEditorRef()?.getView() as unknown as PmView | null | undefined) ?? pmView.current;
+            held.current.push({ input: hold, at: current ? targetOf(current as unknown as ReplayView) : null });
+          }
+          return;
+        }
+      }
+      const refusedNow = inputBlocked.current || frozen.current;
+      if (refusedNow || nonBodySurface) {
+        if (event.cancelable) event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!edit) return;
+        if (refusedNow) droppedInput.current += 1; // reported when input is accepted again (or by the switch)
+        else setReadOnlyTouched(true);
+        return;
+      }
+      if (!edit) return;
+      // R3i item 2: "- " or "* " typed at the start of a paragraph would become folio's bullet list (the same bug as
+      // the hidden button). R3j: the space is handed to folio as pasted text, an ordinary space that its list
+      // autoformat (which only watches typing) does not see; the saved text is exactly what was typed.
+      if (surface && !deadSurface && event.type === 'keydown' && key === ' ' && !(event as KeyboardEvent).metaKey
+        && !(event as KeyboardEvent).ctrlKey && !(event as KeyboardEvent).altKey && bulletMarkerBeforeCaret(surface)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        keyCounted = false;
+        const data = new DataTransfer();
+        data.setData('text/plain', ' ');
+        surface.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      }
+      if (deadSurface) setDropped((count) => count + 1);
+      else if (surface) syncRef.current.onEdit(); // pending at once: "saved" never shows over unsent typing
+    };
+    // Allow-list: a double-click outside the main body never reaches folio (it would open a header, footer, empty
+    // header/footer slot or note editor).
+    const guardClick = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && wrapper.current?.contains(target)) lastActivity.current = Date.now();
+      if (!target || event.detail < 2 || !wrapper.current?.contains(target) || !isNonBody(target)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      // The first click of the pair may have put the body caret next to the click: the editor loses focus, so keys
+      // typed "into the footnote" never land in the body unseen; the hint turns red.
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      setReadOnlyTouched(true);
+    };
+    for (const type of INPUT_EVENTS) document.addEventListener(type, refuse, true);
+    for (const type of CLICK_EVENTS) document.addEventListener(type, guardClick, true);
+    onInputGuardRef.current?.();
+    return () => {
+      for (const type of INPUT_EVENTS) document.removeEventListener(type, refuse, true);
+      for (const type of CLICK_EVENTS) document.removeEventListener(type, guardClick, true);
+    };
+  }, []);
+
+  useEffect(() => hubClient.subscribeWs((event: HubWsEvent) => {
+    if (event.docId !== docId) return;
+    const payload = (event.payload ?? {}) as { flushId?: string; docRevision?: number };
+    if (event.type === 'editor:flush' && payload.flushId) void sync.onFlush(payload.flushId);
+    else if (event.type === 'editor:release') sync.onRelease(payload.flushId);
+    else if (event.type === 'doc:revision' && typeof payload.docRevision === 'number') {
+      void sync.onRevision(payload.docRevision).catch((error: unknown) =>
+        noticeRef.current(error instanceof Error ? error.message : 'Nie udało się wczytać wersji z Hubu.', 'error'));
+    }
+  }), [docId, sync]);
+
+  useEffect(() => {
+    // R3f item B: closing or reloading the tab with anything the hub does not hold asks first and starts the save.
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      // R3p B1: held input not typed yet, or held text shown for copying, is not in the hub either.
+      const heldText = held.current.length > 0 || unplacedRef.current.length > 0;
+      if (!sync.hasUnsaved() && !editorRef.current?.hasPendingChanges() && !heldText) return;
+      void sync.save();
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    // R3p B1: the tab really goes away: held input not typed yet is kept for this document (shown after a reload).
+    const onPageHide = () => {
+      if (held.current.length === 0) return;
+      const next = withUnplaced(unplacedRef.current, readUnplaced(docId), heldTexts(held.current.splice(0)));
+      unplacedRef.current = next;
+      setUnplaced(next); // shown again if the page comes back from the back/forward cache
+      writeUnplaced(docId, next);
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [sync]);
+
+  // R3n D3c: on a conflict with a newer hub version, the lawyer's unsaved paragraph edits next to that version.
+  const conflictReason = view.conflict?.reason ?? null;
+  /**
+   * The comparison of the live content with its base and the hub's version (R3o B4: remembers the content it was made
+   * from; S4: the hub's paragraph signatures, not only the text).
+   */
+  const computeEdits = async (): Promise<ConflictEdit[] | null> => {
+    const from = sync.liveSnapshot();
+    const base = sync.baseBytes();
+    const mine = await sync.downloadBytes();
+    const hub = await sync.hubCopy().catch(() => null);
+    if (!base || !mine || !hub || hub.docRevision <= sync.currentRevision()) return null;
+    const [b, m, h, changed, hubChanged] = await Promise.all([
+      docxParagraphTexts(base), docxParagraphTexts(mine), docxParagraphTexts(hub.bytes), docxDirtyParagraphs(mine, base), docxDirtyParagraphs(hub.bytes, base),
+    ]);
+    if (!b || !m || !h || !sameDoc(from, sync.liveSnapshot())) return null;
+    compared.current = from;
+    comparedRevision.current = hub.docRevision;
+    // A paragraph whose signature cannot be computed is never movable.
+    return conflictEdits(b, m, h, changed ?? [...m.keys()], hubChanged ?? [...h.keys()]);
+  };
+  useEffect(() => {
+    if (!conflictReason) return;
+    let cancelled = false;
+    void (async () => {
+      const list = await computeEdits();
+      if (!cancelled && list) setEdits({ list, moved: null });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [conflictReason, sync]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** R3n D3c: one click: the hub's version is installed and the lawyer's movable edits are typed onto it. */
+  const moveEdits = async () => {
+    const list = edits?.list ?? [];
+    // R3o B4: only over the content the comparison was made from; typing since then refreshes the comparison instead.
+    const refresh = async () => {
+      noticeRef.current(COMPARISON_CHANGED_MESSAGE, 'error');
+      const fresh = await computeEdits();
+      if (fresh) setEdits({ list: fresh, moved: null });
+    };
+    if (!sameDoc(compared.current, sync.liveSnapshot())) {
+      await refresh();
+      return;
+    }
+    if (!(await sync.takeHubVersion(compared.current, comparedRevision.current))) {
+      // The content changed, or the hub has a later version than the one compared: compare again (nothing was moved).
+      await refresh();
+      return;
+    }
+    const current = bodyView();
+    const left: ConflictEdit[] = [];
+    let moved = 0;
+    for (const edit of list) {
+      if (edit.movable && current && edit.base !== null && edit.mine !== null && typeEdit(current, edit.paraId, edit.base, edit.mine)) moved += 1;
+      else left.push({ ...edit, movable: false });
+    }
+    if (moved > 0) sync.onEdit();
+    setEdits(left.length ? { list: left, moved } : null);
+  };
+
+  const downloadMine = async () => {
+    const buffer = await sync.downloadBytes();
+    if (!buffer) return;
+    const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'moja-wersja-z-okna.docx';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (loadError) return <div role="alert" className="flex-1 min-w-0 p-6 text-danger">{loadError}</div>;
+  if (!initial) return <div className="flex-1 min-w-0 p-6 text-label text-muted" data-testid="folio-initial-load">Wczytywanie dokumentu z Hubu… (w tym czasie okno nie przyjmuje wpisywania)</div>;
+
+  const { status, conflict } = view;
+  const statusDotClass = switching || view.holding || installing || status === 'saving' || status === 'dirty'
+    ? 'bg-check-dot'
+    : status === 'failed'
+      ? 'bg-danger-dot'
+      : 'bg-confirm-dot';
+  const showNote = !noteDismissed || readOnlyTouched;
+
+  return (
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden" data-testid="folio-view" data-doc-id={docId} data-work-mode={mode} data-save-status={status} data-doc-revision={view.revision}>
+      {conflict && (
+        <div role="alert" data-testid="folio-conflict" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-wrap items-center gap-3">
+          <span className="min-w-0">{conflict.reason}</span>
+          <button type="button" className="underline font-medium" onClick={() => void downloadMine()}>Pobierz moją wersję (.docx)</button>
+          <button type="button" className="underline font-medium" onClick={() => void sync.reloadFromHub()}>Wczytaj wersję z Hubu</button>
+        </div>
+      )}
+      {edits && edits.list.length > 0 && (
+        <div data-testid="folio-conflict-edits" className="shrink-0 max-h-64 overflow-auto px-4 py-2 border-b border-rule bg-surface text-ink text-label flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="min-w-0">{edits.moved === null ? CONFLICT_EDITS_TITLE(edits.list.length) : `Przeniesiono poprawki: ${edits.moved}. ${CONFLICT_LEFTOVER_MESSAGE}`}</span>
+            {edits.moved === null && edits.list.some((edit) => edit.movable) && (
+              <button type="button" className="underline font-medium text-ink" onClick={() => void moveEdits()}>
+                {`Przenieś moje poprawki do nowej wersji (${edits.list.filter((edit) => edit.movable).length})`}
+              </button>
+            )}
+            {edits.moved !== null && <button type="button" className="underline font-medium text-ink" onClick={() => setEdits(null)}>Zamknij</button>}
+          </div>
+          <table className="w-full table-fixed border-collapse">
+            <thead>
+              <tr className="text-muted"><th className="text-left w-1/2 pr-2 font-medium pb-1">Twoja poprawka w oknie</th><th className="text-left w-1/2 font-medium pb-1">Ten akapit w nowej wersji z Hubu</th></tr>
+            </thead>
+            <tbody>
+              {edits.list.map((edit) => (
+                <tr key={edit.paraId} className="align-top border-t border-rule" data-movable={edit.movable}>
+                  <td className="pr-2 py-1 break-words">{edit.mine ?? '(akapit usunięty w oknie)'}</td>
+                  <td className="py-1 break-words">{edit.hub ?? '(brak tego akapitu w nowej wersji)'}{edit.movable ? '' : ' (do przepisania ręcznie)'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="shrink-0 px-3 sm:px-4 py-1.5 bg-paper border-b border-rule text-meta text-muted flex items-center justify-between gap-2 min-w-0" aria-live="polite" data-testid="folio-save-status">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap overflow-hidden">
+          <span className="inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap text-ink">
+            <span className={`trop-dot ${statusDotClass}`} aria-hidden="true" />
+            <span>
+              {switching
+                ? 'Przełączanie dokumentu… (w tym czasie okno nie przyjmuje wpisywania)'
+                : view.holding
+                ? HOLDING_MESSAGE
+                : installing
+                ? 'Wczytywanie zmian Asystenta… (w tym czasie okno nie przyjmuje wpisywania)'
+                : status === 'saving' ? 'Zapisywanie poprawek w Hubie…'
+                : status === 'failed' ? 'Nie zapisano poprawek w Hubie (Hub nie odpowiedział albo zwrócił błąd). Treść jest w oknie; ponawiam zapis…'
+                : status === 'dirty' ? 'Niezapisane poprawki' : 'Poprawki zapisane w Hubie'}
+            </span>
+          </span>
+          {showNote && (
+            <>
+              <span className="text-control shrink-0" aria-hidden="true">·</span>
+              <span className="min-w-0 truncate" title={`${READ_ONLY_HINT} ${BULLET_HINT}`}>
+                <span className={readOnlyTouched ? 'text-danger font-medium' : ''} data-testid="folio-header-hint">{READ_ONLY_HINT}</span>
+                {' '}
+                <span data-testid="folio-bullet-hint">{BULLET_HINT}</span>
+              </span>
+            </>
+          )}
+        </div>
+        {showNote && !readOnlyTouched && (
+          <button
+            type="button"
+            onClick={() => setNoteDismissed(true)}
+            aria-label="Ukryj wskazówkę edycji"
+            title="Ukryj wskazówkę edycji"
+            className="p-0.5 text-muted hover:text-ink hover:bg-selected rounded-ui shrink-0 transition-colors"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {dropped > 0 && (
+        <div role="alert" data-testid="folio-dropped-input" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-wrap items-center gap-3">
+          <span className="min-w-0">{DROPPED_INPUT_MESSAGE(dropped)}</span>
+          <button type="button" className="underline font-medium" onClick={() => setDropped(0)}>Rozumiem</button>
+        </div>
+      )}
+      {unplaced.length > 0 && (
+        <div role="alert" data-testid="folio-unplaced-input" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-col gap-1">
+          <span className="min-w-0">{UNPLACED_INPUT_MESSAGE}</span>
+          {unplaced.map((text, index) => <pre key={index} className="whitespace-pre-wrap select-all bg-paper text-ink border border-rule rounded-ui px-2 py-1 font-mono text-meta">{text}</pre>)}
+          <button type="button" className="underline font-medium self-start" onClick={dismissUnplaced}>Rozumiem</button>
+        </div>
+      )}
+      {caretMoved && (
+        <div role="alert" data-testid="folio-caret-moved" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-wrap items-center gap-3">
+          <span className="min-w-0">{CARET_MOVED_MESSAGE}</span>
+          <button type="button" className="underline font-medium" onClick={() => setCaretMoved(false)}>Rozumiem</button>
+        </div>
+      )}
+      <div ref={wrapper} className="relative flex-1 min-w-0 min-h-0 lexdocx-folio overflow-hidden" aria-busy={installing}>
+        {switching && (
+          <div data-testid="folio-switching" className="absolute inset-0 z-50 cursor-wait" aria-hidden="true" />
+        )}
+        {installing && (
+          <div data-testid="folio-installing" className="absolute inset-0 z-50 cursor-wait" aria-hidden="true" />
+        )}
+        {/* Decision 2: decisions only in the LexDocx panel; folio's own accept/reject buttons are hidden (plan B on the hub stays). */}
+        <style>{'.lexdocx-folio [aria-label="Przyjmij zmianę"], .lexdocx-folio [aria-label="Odrzuć zmianę"], .lexdocx-folio [aria-label="Lista punktowana"] { display: none !important; }'}</style>
+        <IntlProvider locale="pl" messages={plMessages as never}>
+          <DocxEditor
+            ref={editorRef}
+            accessibleName="Dokument w edycji"
+            documentBuffer={initial}
+            author={lawyerAuthor}
+            mode={mode === 'draft' ? 'editing' : 'suggesting'}
+            showReviewControls={false}
+            showHeaderFooterEditing={false}
+            autoOpenReviewSidebar={false}
+            onEditorViewReady={(editorView) => {
+              pmView.current = editorView as unknown as PmView | null;
+              // R3e: a view that shows exactly the installed bytes (nothing unserialized) may become the baseline.
+              if (editorView && !editorRef.current?.hasPendingChanges()) sync.viewCreated();
+            }}
+            onScrollTopChange={(top) => {
+              scrollTop.current = top;
+            }}
+            onChange={() => {
+              // Only a signal for the status and the autosave; whether there is something to save is decided by
+              // comparing content (folio-sync.ts).
+              if (editorRef.current?.hasPendingChanges()) sync.onEditorChange();
+            }}
+            onError={(error) => onNotice(error.message, 'error')}
+          />
+        </IntlProvider>
+      </div>
+    </div>
+  );
+});

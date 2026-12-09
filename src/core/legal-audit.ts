@@ -1,0 +1,1791 @@
+import type {
+  AuditCheckType,
+  CitationKind,
+  CitationVerification,
+  CrossRefAuditSummary,
+  DocumentBlock,
+  DocumentModel,
+  LegalAuditFinding,
+  LegalAuditOptions,
+  LegalAuditReport,
+  ParagraphBlock,
+  TextSegment,
+  TypographyScope,
+} from './types';
+
+/**
+ * Pluggable hook for v2 Trop MCP server (`verify_citations`).
+ */
+export interface LegalVerifier {
+  verifyCitations(citations: string[]): Promise<CitationVerification[]>;
+}
+
+export function classifyCitationKind(citationText: string): CitationKind {
+  if (/\b(?:Rozporządzeni[aeu]\s*\(?(?:UE|WE)|Dyrektyw|TSUE|EUR-Lex)/i.test(citationText)) {
+    return 'eu';
+  }
+  if (/\b(?:interpretacj|DKIS|KIS|011\d-KD)/i.test(citationText)) {
+    return 'interpretation';
+  }
+  if (
+    /\b(?:sygn\.?\s*akt|[IVX]{1,4}\s+(?:CSK|CNPP|CZP|ACa|ACz|PK|UK|GSK|FSK|OSK|KK|K|C|GC|AGa)\s+\d+\/\d{2,4})\b/u.test(
+      citationText
+    )
+  ) {
+    return 'ruling';
+  }
+  return 'act';
+}
+
+/**
+ * Trop rule: no verification yet is represented by an EMPTY `checks` array (NOT an "unverified" status).
+ */
+export function buildInitialVerifications(citations: string[]): CitationVerification[] {
+  const unique = Array.from(new Set(citations.map((c) => c.trim()).filter(Boolean)));
+  return unique.map((text) => ({
+    citation: {
+      kind: classifyCitationKind(text),
+      text,
+    },
+    checks: [],
+    words: '',
+  }));
+}
+
+export function normalizeCitationVerifications(verifications: CitationVerification[]): CitationVerification[] {
+  return verifications.map((verification) => ({
+    ...verification,
+    checks: Array.isArray(verification.checks) ? verification.checks.map((check) => {
+      const status: string | undefined = check?.status;
+      if (status === 'checked-found') return { ...check, status: 'checked_found' } as typeof check;
+      if (status === 'not-found') return { ...check, status: 'not_found' } as typeof check;
+      return check;
+    }) : [],
+  }));
+}
+
+/** Lawyer-facing rule. The MCP tool description must include this sentence verbatim. */
+export const verificationFlagDescription =
+  'Flaga „do sprawdzenia” znika tylko wtedy, gdy lista checks ma długość większą od 0 i każde sprawdzenie ma stan dodatni swojego rodzaju: register → found, quotation → checked_found, in_force → in_force. Inny stan, brak stanu albo nieznany rodzaj zostawia flagę. Pole words jest pokazywane dosłownie.';
+
+const positiveVerificationStatus: Record<string, string> = {
+  register: 'found',
+  quotation: 'checked_found',
+  in_force: 'in_force',
+};
+
+export function isVerificationOpen(v: CitationVerification): boolean {
+  if (!v || !Array.isArray(v.checks) || v.checks.length === 0) return true;
+  return !v.checks.every((c) => {
+    const kind = c?.check;
+    const positive = typeof kind === 'string' && Object.hasOwn(positiveVerificationStatus, kind)
+      ? positiveVerificationStatus[kind]
+      : undefined;
+    return positive !== undefined && c?.status === positive;
+  });
+}
+
+export function citationLookupKey(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+export function hasOpenVerificationFlag(verifications?: CitationVerification[]): boolean {
+  return verifications?.some(isVerificationOpen) ?? false;
+}
+
+export function formatVerificationDisplay(v: CitationVerification): string {
+  const words = typeof v.words === 'string' ? v.words : '';
+  if (!Array.isArray(v.checks) || v.checks.length === 0) {
+    return words.length > 0
+      ? `do sprawdzenia: nic nie sprawdzono\n${words}`
+      : 'do sprawdzenia: nic nie sprawdzono';
+  }
+  if (words.length > 0) return words;
+  return v.checks.map((c) => {
+    if (c?.check === 'register') return `${c.registry}: ${c.status}${c.reason ? ` (${c.reason})` : ''}`;
+    if (c?.check === 'quotation') return `cytat: ${c.status}`;
+    if (c?.check === 'in_force') return `obowiązywanie: ${c.status}`;
+    return 'Nierozpoznany rodzaj sprawdzenia.';
+  }).join(' · ');
+}
+
+interface FlatParagraphEntry {
+  anchorId: string;
+  locationLabel: string;
+  text: string;
+  paragraph: ParagraphBlock;
+}
+
+function getVisibleText(paragraph: ParagraphBlock): string {
+  return paragraph.segments
+    .filter((s) => s.type !== 'del')
+    .map((s) => s.text)
+    .join('');
+}
+
+function flattenParagraphs(blocks: DocumentBlock[]): FlatParagraphEntry[] {
+  const list: FlatParagraphEntry[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'paragraph') {
+      const text = getVisibleText(block);
+      const sec = text.match(/^(§\s*\d+[a-z]?|Załącznik\s+nr\s+\d+)/i);
+      list.push({
+        anchorId: block.anchorId,
+        locationLabel: sec ? `${sec[1]} (${block.anchorId})` : block.anchorId,
+        text,
+        paragraph: block,
+      });
+    } else if (block.kind === 'table') {
+      for (const row of block.rows) {
+        for (const cell of row.cells) {
+          for (const para of cell.paragraphs) {
+            list.push({
+              anchorId: para.anchorId,
+              locationLabel: `Tabela ${block.tableId.replace('tbl_', '')}, w.${row.rowIndex + 1} kol.${cell.colIndex + 1}`,
+              text: getVisibleText(para),
+              paragraph: para,
+            });
+          }
+        }
+      }
+    }
+  }
+  return list;
+}
+
+/**
+ * Detects Polish statutory citations, legal acts, and court case signatures.
+ */
+export function detectLegalCitations(text: string): string[] {
+  if (!text) return [];
+  const patterns: RegExp[] = [
+    /\bart\.?\s*\d+[a-z]?(?:\s*§\s*\d+[a-z]?)?(?:\s*ust\.?\s*\d+)?(?:\s*pkt\s*\d+)?\s+(?:k\.c\.|k\.p\.c\.|k\.s\.h\.|k\.p\.|k\.k\.|k\.p\.a\.|p\.z\.p\.|u\.p\.a\.p\.p\.|RODO|Kodeksu\s+\p{L}+(?:\s+\p{L}+)?)/giu,
+    /\bustaw[aąey]\s+z\s+dnia\s+\d{1,2}\s+\p{L}+\s+\d{4}\s*r\.?(?:\s+o\s+[\p{L}\s-]{3,60})?/giu,
+    /\bDz\.?\s*U\.?\s+z\s+\d{4}\s*r\.?\s*(?:poz\.?\s*\d+|Nr\s+\d+)/giu,
+    /\b(?:sygn\.?\s*akt\s+)?(?:[IVX]{1,4}\s+(?:CSK|CNPP|CZP|ACa|ACz|PK|UK|GSK|FSK|OSK|KK|K|C|GC|AGa)\s+\d+\/\d{2,4})\b/gu,
+    /\bRozporządzeni[aeu]\s*\(?(?:UE|WE)\)?\s*\d{4}\/\d+/giu,
+  ];
+
+  const found = new Set<string>();
+  for (const regex of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      const cleaned = match[0].replace(/[,;:\s]+$/, '').trim();
+      if (cleaned.length >= 6) {
+        found.add(cleaned);
+      }
+    }
+  }
+  return Array.from(found);
+}
+
+const IGNORED_CAPITALIZED_TERMS = new Set([
+  'Polska',
+  'Polski',
+  'Polsce',
+  'Rzeczpospolita',
+  'Rzeczypospolitej',
+  'Warszawa',
+  'Warszawie',
+  'Warszawy',
+  'Kraków',
+  'Krakowie',
+  'Gdańsk',
+  'Wrocław',
+  'Poznań',
+  'Katowice',
+  'KRS',
+  'NIP',
+  'REGON',
+  'PESEL',
+  'VAT',
+  'PLN',
+  'EUR',
+  'USD',
+  'RODO',
+  'UE',
+  'Sp',
+  'Spółka',
+  'Kodeks',
+  'Kodeksu',
+  'Sąd',
+  'Sądu',
+  'Sądowi',
+  'Rejonowy',
+  'Okręgowy',
+  'Najwyższy',
+  'Załącznik',
+  'Załącznika',
+  'Załączniku',
+  'Załączniki',
+  'Umowa',
+  'Umowy',
+  'Umowie',
+  'Umowę',
+  'Umową',
+  'Strona',
+  'Strony',
+  'Stronom',
+  'Stronami',
+  'Stronie',
+  'Stron',
+  'Dzień',
+  'Dnia',
+  'Dni',
+  'Dniach',
+  'Ustawa',
+  'Ustawy',
+  'Rozporządzenie',
+  'Rozporządzenia',
+  'Prawa',
+  'Prawo',
+  'Specyfikacja',
+  'Specyfikacji',
+  'Systems',
+  'FinTech',
+  'Jan',
+  'Anna',
+  'Marek',
+  'Piotr',
+  'Katarzyna',
+  'Kowalski',
+  'Nowak',
+  'Wiśniewski',
+  'Zieliński',
+  'Styczeń',
+  'Luty',
+  'Marzec',
+  'Kwiecień',
+  'Maj',
+  'Czerwiec',
+  'Lipiec',
+  'Sierpień',
+  'Wrzesień',
+  'Październik',
+  'Listopad',
+  'Grudzień',
+]);
+
+const VARIANT_GROUPS: Array<{ canonical: string; group: string[]; label: string }> = [
+  {
+    canonical: 'Zamawiający',
+    group: ['Zamawiający', 'Zleceniodawca', 'Usługobiorca', 'Klient'],
+    label: 'Zamawiający / Zleceniodawca',
+  },
+  {
+    canonical: 'Wykonawca',
+    group: ['Wykonawca', 'Zleceniobiorca', 'Usługodawca', 'Dostawca'],
+    label: 'Wykonawca / Zleceniobiorca',
+  },
+  {
+    canonical: 'Wynagrodzenie',
+    group: ['Wynagrodzenie', 'Opłata', 'Honorarium'],
+    label: 'Wynagrodzenie / Opłata',
+  },
+];
+
+function normalizePolishStem(word: string): string {
+  const clean = word.trim().toLowerCase();
+  if (clean.length <= 4) return clean;
+  return clean.replace(
+    /(cego|cemu|cych|cymi|cym|cy|cą|ego|emu|ych|ymi|ach|ami|ów|om|em|ie|iu|ia|ią|ę|ą|y|i|a|u|e)$/u,
+    ''
+  );
+}
+
+function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+
+  const definedTerms = new Map<
+    string,
+    { term: string; stem: string; anchorId: string; locationLabel: string; count: number }
+  >();
+
+  const defPatterns: RegExp[] = [
+    /(?:zwan[aeyio]\s+dalej|dalej\s+(?:jako:?\s*)?)\s*[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]/gu,
+    /\(\s*(?:dalej:?\s*)?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s*\)/gu,
+    /[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s*(?:[–—-]\s*)?(?:oznacza|należy\s+rozumieć|rozumie\s+się|Strony\s+rozumieją|stanowi)/gu,
+  ];
+
+  for (const entry of entries) {
+    for (const rx of defPatterns) {
+      let m: RegExpExecArray | null;
+      while ((m = rx.exec(entry.text)) !== null) {
+        const term = m[1].trim();
+        const firstWord = term.split(/\s+/)[0];
+        if (IGNORED_CAPITALIZED_TERMS.has(term) || IGNORED_CAPITALIZED_TERMS.has(firstWord)) {
+          continue;
+        }
+        const key = term.toLowerCase();
+        if (!definedTerms.has(key)) {
+          definedTerms.set(key, {
+            term,
+            stem: term.split(/\s+/).map(normalizePolishStem).join(' '),
+            anchorId: entry.anchorId,
+            locationLabel: entry.locationLabel,
+            count: 0,
+          });
+        }
+      }
+    }
+  }
+
+  const midSentenceUsages = new Map<
+    string,
+    { term: string; anchorId: string; locationLabel: string; excerpt: string }
+  >();
+
+  const allVariantMatches = new Map<
+    string,
+    Array<{ variant: string; anchorId: string; locationLabel: string; excerpt: string }>
+  >();
+
+  for (const entry of entries) {
+    for (const def of definedTerms.values()) {
+      const firstStem = def.term.split(/\s+/)[0];
+      const stemRoot = normalizePolishStem(firstStem);
+      if (stemRoot.length >= 4) {
+        const re = new RegExp(`\\b${stemRoot}\\p{L}*`, 'giu');
+        const matches = entry.text.match(re);
+        if (matches) {
+          def.count += matches.length;
+        }
+      }
+    }
+
+    for (const vg of VARIANT_GROUPS) {
+      for (const variant of vg.group) {
+        const stem = normalizePolishStem(variant);
+        const re = new RegExp(`\\b${variant[0]}${stem.slice(1)}\\p{L}*`, 'gu');
+        if (re.test(entry.text)) {
+          const list = allVariantMatches.get(vg.label) ?? [];
+          if (!list.some((item) => item.variant === variant)) {
+            list.push({
+              variant,
+              anchorId: entry.anchorId,
+              locationLabel: entry.locationLabel,
+              excerpt: entry.text.slice(0, 120),
+            });
+          }
+          allVariantMatches.set(vg.label, list);
+        }
+      }
+    }
+
+    if (entry.paragraph.style === 'Heading1' || entry.paragraph.style === 'Heading2') {
+      continue;
+    }
+
+    const sentences = entry.text.split(/(?<=[.!?;:])\s+/);
+    for (const sentence of sentences) {
+      const masked = sentence
+        .replace(/[„"«][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length))
+        .replace(
+          /(?:[A-ZĄĆĘŁŃÓŚŹŻ][\p{L}0-9-]+\s+){1,4}(?=S\.A\.|Sp\.\s*z\s*o\.o\.|sp\.\s*j\.|sp\.\s*k\.)/gu,
+          (m) => ' '.repeat(m.length)
+        );
+
+      const phraseRx =
+        /(?<=[\s(,–—-])([A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,}(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,})?)(?=[\s.,;:)!?–—-]|$)/gu;
+      let m: RegExpExecArray | null;
+      while ((m = phraseRx.exec(masked)) !== null) {
+        if (m.index <= 2) continue;
+
+        const beforeSlice = sentence.slice(0, m.index).trim();
+        if (
+          !beforeSlice ||
+          /^(?:§\s*\d+[a-z]?\.?|\d+\.|[a-z]\)|ust\.\s*\d+|pkt\s*\d+|–|-)$/i.test(beforeSlice)
+        ) {
+          continue;
+        }
+        if (/Załącznik\s+nr\s+\d+\s*[–—-]\s*$/i.test(beforeSlice)) {
+          continue;
+        }
+
+        let candidate = m[1].trim();
+        const words = candidate.split(/\s+/);
+
+        if (words.length === 2) {
+          const w0Known =
+            IGNORED_CAPITALIZED_TERMS.has(words[0]) ||
+            Array.from(definedTerms.values()).some(
+              (def) => def.stem.split(/\s+/)[0] === normalizePolishStem(words[0])
+            );
+          const w1Known =
+            IGNORED_CAPITALIZED_TERMS.has(words[1]) ||
+            Array.from(definedTerms.values()).some(
+              (def) => def.stem.split(/\s+/)[0] === normalizePolishStem(words[1])
+            );
+          if (w0Known && w1Known) continue;
+          if (w0Known && !w1Known) candidate = words[1];
+          else if (!w0Known && w1Known) candidate = words[0];
+        }
+
+        const finalWords = candidate.split(/\s+/);
+        if (finalWords.every((w) => IGNORED_CAPITALIZED_TERMS.has(w))) continue;
+        if (IGNORED_CAPITALIZED_TERMS.has(candidate)) continue;
+
+        const candStems = finalWords.map(normalizePolishStem);
+        const isDefined = Array.from(definedTerms.values()).some((def) => {
+          const defWords = def.stem.split(/\s+/);
+          return (
+            defWords[0] === candStems[0] || def.term.toLowerCase() === candidate.toLowerCase()
+          );
+        });
+
+        if (!isDefined) {
+          const key = candStems.join(' ');
+          if (!midSentenceUsages.has(key)) {
+            midSentenceUsages.set(key, {
+              term: candidate,
+              anchorId: entry.anchorId,
+              locationLabel: entry.locationLabel,
+              excerpt: sentence
+                .slice(Math.max(0, m.index - 35), m.index + candidate.length + 45)
+                .trim(),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  let idx = 1;
+
+  for (const item of midSentenceUsages.values()) {
+    findings.push({
+      id: `def_undef_${idx++}`,
+      category: 'definitions',
+      severity: 'warning',
+      title: `Niezdefiniowany termin: „${item.term}”`,
+      description: `Termin pisany Wielką Literą w środku zdania nie posiada jawnej definicji w tekście umowy. Dodaj definicję lub zapisz małą literą.`,
+      anchorId: item.anchorId,
+      locationLabel: item.locationLabel,
+      excerpt: `…${item.excerpt}…`,
+    });
+  }
+
+  for (const def of definedTerms.values()) {
+    if (def.count <= 1) {
+      findings.push({
+        id: `def_unused_${idx++}`,
+        category: 'definitions',
+        severity: 'info',
+        title: `Nieużywana definicja: „${def.term}”`,
+        description: `Termin został zdefiniowany w ${def.locationLabel}, ale nie występuje nigdzie dalej w treści dokumentu.`,
+        anchorId: def.anchorId,
+        locationLabel: def.locationLabel,
+        excerpt: `Zdefiniowano jako „${def.term}” (0 dalszych użyć)`,
+      });
+    }
+  }
+
+  for (const [label, list] of allVariantMatches.entries()) {
+    if (list.length > 1) {
+      const second = list[1];
+      const names = list.map((x) => `„${x.variant}”`).join(' oraz ');
+      findings.push({
+        id: `def_var_${idx++}`,
+        category: 'definitions',
+        severity: 'error',
+        title: `Niespójne nazewnictwo stron/pojęć (${label})`,
+        description: `W dokumencie występują zamiennie warianty oboczne: ${names}. Ujednolić terminologię w całej umowie.`,
+        anchorId: second.anchorId,
+        locationLabel: second.locationLabel,
+        excerpt: second.excerpt,
+      });
+    }
+  }
+
+  return findings;
+}
+
+function countForm(count: number, singular: string, plural: string): string {
+  return count === 1 ? singular : plural;
+}
+
+export function trackedChangePlaceholder(change: {
+  kind: string;
+  newText: string;
+  partName?: string;
+}): string | undefined {
+  if (change.newText || change.partName || change.kind !== 'delete') return undefined;
+  return 'Usunięcie fragmentu bez tekstu zastępczego';
+}
+
+/**
+ * ADR-043 Cross-Reference Audit (PRD review pkt 3B):
+ * Distinguishes plain-text numbered sections from Word auto-numbered sections (<w:numPr>).
+ * Never fabricates false "broken reference" errors when a section/ustęp is auto-numbered by Word;
+ * instead produces a clickable unchecked entry and an exact factual sentence with named units.
+ */
+function auditCrossReferences(entries: FlatParagraphEntry[]): {
+  findings: LegalAuditFinding[];
+  summary: CrossRefAuditSummary;
+} {
+  const findings: LegalAuditFinding[] = [];
+  const sections = new Map<string, Set<string>>();
+  const annexes = new Set<string>();
+  let annexPositionCount = 0;
+  const sectionDefinitions = new Map<string, RegExpMatchArray>();
+  const annexDefinitions = new Map<string, Set<number>>();
+  const automaticSubsections = new Set<string>();
+  const automaticSections = new Map<string, { start: number; count: number }>();
+  let currentSection: string | undefined;
+  let currentSectionList: { numId: string; level: number } | undefined;
+
+  for (const { text, anchorId, paragraph } of entries) {
+    // A reference used as the subject of a sentence need not be a heading.
+    const heading = text.match(/^\s*(§\s*(\d+[a-z]?))(?=\.(?!\d))/i) ??
+      (paragraph.style.startsWith('Heading') ? text.match(/^\s*(§\s*(\d+[a-z]?))\b/i) : null);
+    const annexEntries = [...text.matchAll(/Załącznik\s+nr\s+(\d+)\s*[–—:-]/gi)];
+    const automatic = Boolean(paragraph.hasAutoNumbering && /^\s*§\s*%\d/.test(paragraph.numberingLevelText ?? ''));
+    if (automatic) {
+      const start = paragraph.numberingStart ?? 1;
+      const key = `${paragraph.numId}:${paragraph.ilvl ?? 0}`;
+      const range = automaticSections.get(key) ?? { start, count: 0 };
+      range.count += 1;
+      automaticSections.set(key, range);
+    }
+
+    if (heading) {
+      currentSection = heading[2].toLowerCase();
+      sectionDefinitions.set(anchorId, heading);
+      if (!sections.has(currentSection)) sections.set(currentSection, new Set());
+      const inlineUst = text.slice(heading[0].length).match(/^\.?\s+(\d+)\./);
+      if (inlineUst) sections.get(currentSection)!.add(inlineUst[1]);
+      currentSectionList = automatic && paragraph.numId
+        ? { numId: paragraph.numId, level: paragraph.ilvl ?? 0 }
+        : undefined;
+    } else if (automatic || annexEntries.length > 0) {
+      currentSection = undefined;
+      currentSectionList = undefined;
+    } else if (currentSection) {
+      const sub = text.match(/^\s*(?:ust\.?\s*)?(\d+)\.(?:\s|$)/i);
+      if (sub) sections.get(currentSection)!.add(sub[1]);
+      if (
+        currentSectionList && paragraph.hasAutoNumbering &&
+        paragraph.numId === currentSectionList.numId &&
+        (paragraph.ilvl ?? 0) === currentSectionList.level + 1 &&
+        /%\d/.test(paragraph.numberingLevelText ?? '')
+      ) {
+        automaticSubsections.add(currentSection);
+      }
+    }
+    if (annexEntries.length > 0) {
+      annexPositionCount += annexEntries.length;
+      annexDefinitions.set(anchorId, new Set(annexEntries.map((annex) => annex.index)));
+      for (const annex of annexEntries) annexes.add(annex[1]);
+    }
+  }
+
+  let totalReferencesFound = 0;
+  let checkedReferences = 0;
+  let brokenReferences = 0;
+  let uncheckedAutoNumberedCount = 0;
+
+  function record(
+    entry: FlatParagraphEntry,
+    match: RegExpMatchArray,
+    outcome: 'checked' | 'broken' | 'unchecked' | 'automatic',
+    description?: string,
+    title?: string
+  ) {
+    totalReferencesFound += 1;
+    if (outcome === 'checked' || outcome === 'broken') checkedReferences += 1;
+    if (outcome === 'broken') brokenReferences += 1;
+    if (outcome === 'automatic') uncheckedAutoNumberedCount += 1;
+    if (!description) return;
+
+    const offset = match.index ?? 0;
+    findings.push({
+      id: `xref_${totalReferencesFound}`,
+      category: 'cross_refs',
+      severity: outcome === 'broken' ? 'error' : 'info',
+      title: title ?? `${outcome === 'broken' ? 'Niezgodność numeracji' : 'Odesłanie niesprawdzone'}: ${match[0]}`,
+      description,
+      anchorId: entry.anchorId,
+      locationLabel: entry.locationLabel,
+      excerpt: entry.text.slice(Math.max(0, offset - 35), offset + match[0].length + 45).trim(),
+      isAutoNumberedUnchecked: outcome === 'automatic' || undefined,
+    });
+  }
+
+  const automaticRanges = [...automaticSections.values()];
+  const automaticParagraphCount = automaticRanges.reduce((count, range) => count + range.count, 0);
+  const automaticDescription = countForm(automaticParagraphCount,
+    'Wykryto jeden akapit z numeracją Worda w formacie paragrafu (§). Kod nie potwierdza jego numeru.',
+    'Wykryto akapity z numeracją Worda w formacie paragrafu (§). Kod nie wylicza numerów tych paragrafów.');
+
+  for (const entry of entries) {
+    const sectionDefinition = sectionDefinitions.get(entry.anchorId);
+    for (const match of entry.text.matchAll(/§\s*(\d+[a-z]?)\b(?:\s+ust\.?\s*(\d+))?/gi)) {
+      if (sectionDefinition && match.index < sectionDefinition[0].length) continue;
+      const section = match[1].toLowerCase();
+      const subsection = match[2];
+      const subsections = sections.get(section);
+
+      if (!subsections) {
+        const number = Number(section);
+        if (automaticRanges.some(({ start, count }) => start <= number && number < start + count)) {
+          record(entry, match, 'automatic', `Nie wykryto jawnego nagłówka § ${section}. ${automaticDescription}`);
+        } else if (sections.size === 0 && automaticRanges.length === 0) {
+          record(entry, match, 'unchecked', 'Kod nie wykrył jawnych nagłówków paragrafów, z którymi mógłby porównać odesłanie.');
+        } else if (sections.size === 0) {
+          record(entry, match, 'broken', `Nie wykryto jawnego nagłówka paragrafu, z którym kod mógłby porównać odesłanie do § ${section}.`);
+        } else if (sections.size === 1) {
+          record(entry, match, 'broken', `W wykrytym jawnym nagłówku paragrafu nie znaleziono § ${section}.`);
+        } else {
+          record(entry, match, 'broken', `W wykrytych jawnych nagłówkach paragrafów nie znaleziono § ${section}.`);
+        }
+      } else if (!subsection || subsections.has(subsection)) {
+        record(entry, match, 'checked');
+      } else if (automaticSubsections.has(section)) {
+        record(entry, match, 'automatic', `W § ${section} wykryto numerację Worda na poziomie ustępów. Kod nie wylicza numerów tych ustępów.`);
+      } else if (subsections.size === 0) {
+        record(entry, match, 'unchecked', `W § ${section} nie wykryto jawnej numeracji ustępów, z którą kod mógłby porównać odesłanie.`);
+      } else {
+        const label = countForm(subsections.size, 'wykryty numer ustępu', 'wykryte numery ustępów');
+        record(entry, match, 'broken', `W § ${section} nie wykryto jawnego ust. ${subsection} (${label}: ${[...subsections].join(', ')}).`);
+      }
+    }
+
+    const annexDefinition = annexDefinitions.get(entry.anchorId);
+    for (const match of entry.text.matchAll(/Załącznik(?:a|u|iem|owi|ów)?\s+nr\s+(\d+)/gi)) {
+      if (annexDefinition?.has(match.index)) continue;
+      const number = match[1];
+      if (annexes.size === 0) {
+        record(entry, match, 'unchecked', 'Kod nie wykrył pozycji wykazu załączników, z którymi mógłby porównać odesłanie.');
+      } else if (annexes.has(number)) {
+        record(entry, match, 'checked');
+      } else {
+        const location = countForm(annexPositionCount, 'W wykrytej pozycji', 'W wykrytych pozycjach');
+        const label = countForm(annexes.size, 'wykryty numer załącznika', 'wykryte numery załączników');
+        record(entry, match, 'broken', `${location} wykazu załączników nie znaleziono nr ${number} (${label}: ${[...annexes].join(', ')}).`, `Niezgodność z wykazem: Załącznik nr ${number}`);
+      }
+    }
+  }
+
+  const uncheckedReferences = totalReferencesFound - checkedReferences;
+  return {
+    findings,
+    summary: {
+      totalReferencesFound,
+      checkedReferences,
+      brokenReferences,
+      uncheckedReferences,
+      uncheckedAutoNumberedCount,
+      summarySentence: `Audyt policzył wystąpienia odesłań. Liczba sprawdzonych wystąpień: ${checkedReferences}, liczba wystąpień z niezgodnością: ${brokenReferences}, liczba niesprawdzonych wystąpień: ${uncheckedReferences}, w tym liczba wystąpień pominiętych z powodu numeracji automatycznej Worda: ${uncheckedAutoNumberedCount}.`,
+    },
+  };
+}
+
+function auditCitations(model: DocumentModel, entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+  let idx = 1;
+  const seen = new Set<string>();
+
+  // 1. Collect explicit Trop verifications attached to paragraphs/segments first
+  for (const entry of entries) {
+    const attachedVerifs = new Map<string, CitationVerification>();
+    for (const seg of entry.paragraph.segments) {
+      for (const v of seg.verifications ?? []) {
+        attachedVerifs.set(citationLookupKey(v.citation.text), v);
+      }
+    }
+    for (const v of entry.paragraph.verifications ?? []) {
+      attachedVerifs.set(citationLookupKey(v.citation.text), v);
+    }
+
+    const cites = detectLegalCitations(entry.text);
+    for (const cite of cites) {
+      const key = `${entry.anchorId}:${citationLookupKey(cite)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const verif: CitationVerification = attachedVerifs.get(citationLookupKey(cite)) ?? {
+        citation: { kind: classifyCitationKind(cite), text: cite },
+        checks: [],
+        words: '',
+      };
+      const open = isVerificationOpen(verif);
+
+      findings.push({
+        id: `cite_${idx++}`,
+        category: 'citations',
+        severity: open ? 'warning' : 'info',
+        title: `Cytowanie prawne: ${cite}`,
+        description: formatVerificationDisplay(verif),
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        excerpt: entry.text.slice(0, 140),
+        needsVerification: open,
+        verification: verif,
+      });
+    }
+  }
+
+  // 2. Citations inside comments & replies
+  for (const comment of model.comments) {
+    const attached = new Map<string, CitationVerification>();
+    for (const v of comment.verifications ?? []) {
+      attached.set(citationLookupKey(v.citation.text), v);
+    }
+    for (const r of comment.replies) {
+      for (const v of r.verifications ?? []) {
+        attached.set(citationLookupKey(v.citation.text), v);
+      }
+    }
+
+    const pool = [
+      comment.body,
+      ...(comment.legalBasis ?? []),
+      ...comment.replies.flatMap((r) => [r.body, ...(r.legalBasis ?? [])]),
+    ].join(' ');
+    const cites = detectLegalCitations(pool);
+    for (const cite of cites) {
+      const key = `comment:${comment.id}:${citationLookupKey(cite)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const verif: CitationVerification = attached.get(citationLookupKey(cite)) ?? {
+        citation: { kind: classifyCitationKind(cite), text: cite },
+        checks: [],
+        words: '',
+      };
+      const open = isVerificationOpen(verif);
+
+      findings.push({
+        id: `cite_comm_${idx++}`,
+        category: 'citations',
+        severity: open ? 'warning' : 'info',
+        title: `Cytowanie w komentarzu: ${cite}`,
+        description: formatVerificationDisplay(verif),
+        anchorId: comment.anchorId,
+        locationLabel: `Komentarz (${comment.anchorId})`,
+        excerpt: comment.body.slice(0, 140),
+        needsVerification: open,
+        verification: verif,
+      });
+    }
+  }
+
+  return findings;
+}
+
+const PLACEHOLDER_BRACKET_INNER_RE =
+  /^(?:data|datę|dnia|rok|miesiąc|termin|okres|imię|imie|nazwisko|imię\s+i\s+nazwisko|imie\s+i\s+nazwisko|osoba|pełnomocnik|pelnomocnik|reprezentant|stanowisko|funkcja|tytuł|tytul|nazwa|firma|spółka|spolka|podmiot|strona|zamawiający|zamawiajacy|wykonawca|najemca|wynajmujący|wynajmujacy|zleceniodawca|zleceniobiorca|kupujący|kupujacy|sprzedający|sprzedajacy|klient|kontrahent|dłużnik|dluznik|wierzyciel|powód|powod|pozwany|adres|siedziba|miejscowość|miejscowosc|ulica|kod\s+pocztowy|miasto|krs|nip|regon|pesel|nr|numer|sygn\.?|sygnatura|rachunek|nr\s+konta|numer\s+rachunku|iban|bank|e-?mail|telefon|tel\.?|kwota|kwotę|kwote|wynagrodzenie|cena|czynsz|stawka|procent|liczba|ilość|ilosc|słownie|slownie|waluta|opis|przedmiot|zakres|załącznik|zalacznik|uwagi|uzasadnienie|podpis|pieczęć|pieczec|miejsce|wpisać|wpisac|uzupełnić|uzupelnic|wstawić|wstawic|podać|podac|wybrać|wybrac|wypełnić|wypelnic|do\s+uzupełnienia|do\s+wpisania|opcjonalnie|niepotrzebne\s+skreślić|właściwe\s+zaznaczyć|todo|tbd|xxx?|placeholder|uzupełnij|uzupelnij|dd[./-]mm[./-](?:rrrr|yyyy)|(?:rrrr|yyyy)-mm-dd)(?:[\s:/.,–—-].{0,40})?$/iu;
+
+const ROMAN_CONTEXT_BEFORE_RE =
+  /(?:rozdziału?|działu?|tytułu?|księg[ai]|tomu?|części?|sekcj[ai])\s+$/iu;
+
+const ROMAN_CONTEXT_AFTER_RE = /^\s*(?:w\.|wieku|stulecia|-leci\p{L}*)/iu;
+
+const PLAIN_URL_RE =
+  /\b(?:https?:\/\/[^\s<>„”"()[\]]+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/[^\s<>„”"()[\]]*)?)/gi;
+
+function maskUrls(text: string): string {
+  return text.replace(PLAIN_URL_RE, (m) => ' '.repeat(m.length));
+}
+
+function makeExcerpt(text: string, offset: number, length: number): string {
+  const start = Math.max(0, offset - 35);
+  const end = Math.min(text.length, offset + length + 45);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < text.length ? '…' : '';
+  return `${prefix}${text.slice(start, end).trim()}${suffix}`;
+}
+
+function auditPlaceholders(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+  let idx = 1;
+
+  for (const entry of entries) {
+    const text = entry.text;
+    if (!text.trim()) continue;
+    const masked = maskUrls(text);
+
+    const hits: Array<{ start: number; end: number; token: string }> = [];
+    const addHit = (start: number, end: number, token: string) => {
+      if (hits.some((h) => start < h.end && end > h.start)) return;
+      hits.push({ start, end, token });
+    };
+
+    // 1. Empty / ellipsis / underscore square brackets: [], [ ], […], [...], [___]
+    for (const m of masked.matchAll(/\[(?:\s*|…|\.{2,}|_{2,})\]/g)) {
+      addHit(m.index!, m.index! + m[0].length, m[0]);
+    }
+
+    // 2. Named square-bracket placeholders: [data], [imię i nazwisko], [kwota], [do uzupełnienia], etc.
+    for (const m of masked.matchAll(/\[([^\[\]\r\n]{1,60})\]/g)) {
+      const inner = m[1].trim();
+      if (!inner) continue;
+      if (/^(?:\^\d+|\d+|w:|przyp\.|tłum\.)/i.test(inner)) continue;
+      if (PLACEHOLDER_BRACKET_INNER_RE.test(inner)) {
+        addHit(m.index!, m.index! + m[0].length, m[0]);
+      }
+    }
+
+    // 3. Mustache / double-chevron placeholders: {{nazwa}}, <<data>>
+    for (const m of masked.matchAll(/\{\{[^}\r\n]{1,60}\}\}|<<[^>\r\n]{1,60}>>/g)) {
+      addHit(m.index!, m.index! + m[0].length, m[0]);
+    }
+
+    // 4. Underscore blanks (___) and dotted fill-ins (…. / .... / ……)
+    for (const m of masked.matchAll(/_{3,}|\.{4,}|…\.+|\.+…|…{2,}/g)) {
+      addHit(m.index!, m.index! + m[0].length, m[0]);
+    }
+
+    // 5. Date format placeholders: dd.mm.rrrr, rrrr-mm-dd
+    for (const m of masked.matchAll(/\b(?:dd[./-]mm[./-](?:rrrr|yyyy)|(?:rrrr|yyyy)-mm-dd)\b/gi)) {
+      addHit(m.index!, m.index! + m[0].length, m[0]);
+    }
+
+    // 6. XX / XXX placeholders (guarding Roman numerals such as "XX wieku" or "Rozdział XX")
+    for (const m of masked.matchAll(/(?<![\p{L}\d])(?:X{2,}|x{3,})(?![\p{L}\d])/gu)) {
+      const token = m[0];
+      const start = m.index!;
+      const end = start + token.length;
+      if (token === 'XX' || token === 'XXX') {
+        const before = masked.slice(Math.max(0, start - 24), start);
+        const after = masked.slice(end, Math.min(masked.length, end + 24));
+        if (ROMAN_CONTEXT_BEFORE_RE.test(before) || ROMAN_CONTEXT_AFTER_RE.test(after)) {
+          continue;
+        }
+      }
+      addHit(start, end, token);
+    }
+
+    // 7. Explicit uppercase template markers (case-sensitive to avoid prose like "do uzupełnienia braków")
+    for (const m of masked.matchAll(/\b(?:TODO|TBD|FIXME|DO\s+UZUPEŁNIENIA|DO\s+WPISANIA)\b/g)) {
+      addHit(m.index!, m.index! + m[0].length, m[0]);
+    }
+
+    if (hits.length === 0) continue;
+    hits.sort((a, b) => a.start - b.start);
+    const sampleTokens = Array.from(new Set(hits.map((h) => h.token))).slice(0, 4);
+    const formattedTokens = sampleTokens.map((t) => `„${t}”`).join(', ');
+    const moreSuffix = hits.length > sampleTokens.length ? ` (łącznie ${hits.length})` : '';
+
+    findings.push({
+      id: `presend_placeholder_${idx++}`,
+      category: 'pre_send',
+      severity: 'warning',
+      ruleId: 'placeholder',
+      title:
+        hits.length === 1
+          ? `Pozostałe puste pole szablonu: „${hits[0].token}”`
+          : `Pozostałe puste pola szablonu (${hits.length}): ${formattedTokens}`,
+      description: `W akapicie wykryto niewypełnione oznaczenia wzoru: ${formattedTokens}${moreSuffix}. Uzupełnij dane przed wysłaniem dokumentu.`,
+      why: 'Niewypełnione pola szablonu w wysłanym dokumencie mogą prowadzić do niejednoznaczności umowy lub odrzucenia pisma.',
+      anchorId: entry.anchorId,
+      locationLabel: entry.locationLabel,
+      excerpt: makeExcerpt(text, hits[0].start, hits[0].token.length),
+    });
+  }
+
+  return findings;
+}
+
+interface PartyRoleDef {
+  id: 'zamawiajacy' | 'wykonawca' | 'zleceniodawca' | 'zleceniobiorca' | 'wynajmujacy' | 'najemca';
+  family: 'zamawiajacy_wykonawca' | 'zleceniodawca_zleceniobiorca' | 'wynajmujacy_najemca';
+  side: 'giver' | 'taker';
+  label: string;
+  stem: string;
+  capitalizedRe: RegExp;
+}
+
+const PARTY_ROLES: PartyRoleDef[] = [
+  {
+    id: 'zamawiajacy',
+    family: 'zamawiajacy_wykonawca',
+    side: 'giver',
+    label: 'Zamawiający',
+    stem: 'zamawiając',
+    capitalizedRe: /\bZamawiając\p{L}*\b/gu,
+  },
+  {
+    id: 'wykonawca',
+    family: 'zamawiajacy_wykonawca',
+    side: 'taker',
+    label: 'Wykonawca',
+    stem: 'wykonawc',
+    capitalizedRe: /\bWykonawc\p{L}*\b/gu,
+  },
+  {
+    id: 'zleceniodawca',
+    family: 'zleceniodawca_zleceniobiorca',
+    side: 'giver',
+    label: 'Zleceniodawca',
+    stem: 'zleceniodawc',
+    capitalizedRe: /\bZleceniodawc\p{L}*\b/gu,
+  },
+  {
+    id: 'zleceniobiorca',
+    family: 'zleceniodawca_zleceniobiorca',
+    side: 'taker',
+    label: 'Zleceniobiorca',
+    stem: 'zleceniobiorc',
+    capitalizedRe: /\bZleceniobiorc\p{L}*\b/gu,
+  },
+  {
+    id: 'wynajmujacy',
+    family: 'wynajmujacy_najemca',
+    side: 'giver',
+    label: 'Wynajmujący',
+    stem: 'wynajmując',
+    capitalizedRe: /\bWynajmując\p{L}*\b/gu,
+  },
+  {
+    id: 'najemca',
+    family: 'wynajmujacy_najemca',
+    side: 'taker',
+    label: 'Najemca',
+    stem: 'najemc',
+    capitalizedRe: /\bNajemc\p{L}*\b/gu,
+  },
+];
+
+const ODSTAPIENIE_RE = /\bodstąp(?:ieni[aeu]|ieniem|ieniach|ieniom|ień|ić|ił[ao]?|ią|i)\b/iu;
+const WYPOWIEDZENIE_RE =
+  /\bwypowied(?:zeni[aeu]|zeniem|zeniach|zeniom|zeń|zieć|ział[ao]?|zą)\b|\bwypowie\b|\bza\s+wypowiedzeniem\b/iu;
+const KARA_UMOWNA_RE = /\bkar(?:a|y|ę|ą|ze|om|ami|ach)?\s+umown\p{L}*\b/iu;
+const ODSZKODOWANIE_RE = /\bodszkodowan(?:ie|ia|iu|iem|iami|iom|iach|ń)\b/iu;
+const SUPPLEMENTARY_DAMAGES_RE =
+  /\bodszkodowan\p{L}*\s+(?:uzupełniając\p{L}*|przewyższając\p{L}*|przenosząc\p{L}*|przekraczając\p{L}*)|(?:uzupełniając\p{L}*|przewyższając\p{L}*|przenosząc\p{L}*|ponad\s+(?:wysokość|kwotę|zastrzeżon\p{L}*)\s+kar\p{L}*)[^.?!;]{0,60}\bodszkodowan\p{L}*|\bodszkodowan\p{L}*[^.?!;]{0,40}\b(?:ponad\s+(?:wysokość|kwotę|zastrzeżon\p{L}*)\s+kar\p{L}*|przewyższając\p{L}*|przenosząc\p{L}*|uzupełniając\p{L}*)/iu;
+const MONETARY_PENALTY_RE =
+  /\bkar\p{L}*\s+umown\p{L}*[^.?!;]{0,80}\b(?:opóźnieni\p{L}*|zwło(?:k|c)\p{L}*)\s+w\s+(?:zapłacie|płatności|uregulowaniu|przekazaniu\s+(?:środków|kwoty|wynagrodzenia))|\b(?:opóźnieni\p{L}*|zwło(?:k|c)\p{L}*)\s+w\s+(?:zapłacie|płatności|uregulowaniu)[^.?!;]{0,80}\bkar\p{L}*\s+umown\p{L}*\b/iu;
+
+function matchPartyRole(term: string): PartyRoleDef | undefined {
+  const lower = term.trim().toLowerCase();
+  return PARTY_ROLES.find((role) => lower.startsWith(role.stem));
+}
+
+function auditConfusablePairs(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+  let idx = 1;
+
+  // 1. Collect explicitly defined party roles from preamble / definition clauses
+  const definedRoles = new Map<
+    PartyRoleDef['id'],
+    { role: PartyRoleDef; anchorId: string; locationLabel: string; count: number }
+  >();
+  const roleDefPatterns: RegExp[] = [
+    /(?:zwan[aeyio]\s+dalej|dalej\s+(?:jako:?\s*)?)\s*[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]/gu,
+    /\(\s*(?:dalej:?\s*)?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]\s*\)/gu,
+  ];
+
+  for (const entry of entries) {
+    for (const rx of roleDefPatterns) {
+      let m: RegExpExecArray | null;
+      while ((m = rx.exec(entry.text)) !== null) {
+        const role = matchPartyRole(m[1]);
+        if (!role) continue;
+        const existing = definedRoles.get(role.id);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          definedRoles.set(role.id, {
+            role,
+            anchorId: entry.anchorId,
+            locationLabel: entry.locationLabel,
+            count: 1,
+          });
+        }
+      }
+    }
+  }
+
+  // 1a. Duplicate party role definition (e.g. both parties defined as „Najemca”)
+  for (const def of definedRoles.values()) {
+    if (def.count > 1) {
+      findings.push({
+        id: `presend_pair_${idx++}`,
+        category: 'pre_send',
+        severity: 'warning',
+        ruleId: 'confusable_pair',
+        title: `Do sprawdzenia: wielokrotnie zdefiniowana rola strony „${def.role.label}”`,
+        description: `Rola „${def.role.label}” została zdefiniowana ${def.count} razy. Sprawdź, czy jedna ze stron nie powinna otrzymać przeciwnej roli w parze.`,
+        why: 'Przypisanie tej samej roli obu stronom (np. Najemca zamiast Wynajmujący) czyni obowiązki w umowie sprzecznymi.',
+        anchorId: def.anchorId,
+        locationLabel: def.locationLabel,
+        excerpt: `Definicja roli „${def.role.label}” powtórzona ${def.count} razy`,
+      });
+    }
+  }
+
+  // 1b. Conflicting role families defined together in the preamble
+  const definedFamilies = new Set(Array.from(definedRoles.values()).map((d) => d.role.family));
+  if (definedFamilies.size > 1) {
+    const list = Array.from(definedRoles.values());
+    const names = list.map((d) => `„${d.role.label}”`).join(', ');
+    findings.push({
+      id: `presend_pair_${idx++}`,
+      category: 'pre_send',
+      severity: 'warning',
+      ruleId: 'confusable_pair',
+      title: `Do sprawdzenia: pomieszane pary ról stron w definicjach (${names})`,
+      description: `W definicjach stron połączono role z różnych typów umów: ${names}. Zweryfikuj spójność oznaczeń stron.`,
+      why: 'Łączenie ról z różnych wzorów umów (np. Wynajmujący i Zleceniodawca) utrudnia wykładnię obowiązków stron.',
+      anchorId: list[1].anchorId,
+      locationLabel: list[1].locationLabel,
+      excerpt: `Zdefiniowane role: ${names}`,
+    });
+  }
+
+  // 1c. Undefined party role from another family used when party roles are defined
+  if (definedRoles.size > 0) {
+    const reportedForeignRoles = new Set<string>();
+    const definedBySide = new Map<PartyRoleDef['side'], PartyRoleDef>();
+    for (const def of definedRoles.values()) {
+      if (!definedBySide.has(def.role.side)) definedBySide.set(def.role.side, def.role);
+    }
+    const definedSummary = Array.from(definedRoles.values())
+      .map((d) => `„${d.role.label}”`)
+      .join(' / ');
+
+    for (const entry of entries) {
+      for (const role of PARTY_ROLES) {
+        if (definedRoles.has(role.id) || reportedForeignRoles.has(role.id)) continue;
+        role.capitalizedRe.lastIndex = 0;
+        const m = role.capitalizedRe.exec(entry.text);
+        if (!m) continue;
+
+        reportedForeignRoles.add(role.id);
+        const matchingSideDef = definedBySide.get(role.side);
+        const targetHint = matchingSideDef
+          ? `zdefiniowanej strony „${matchingSideDef.label}”`
+          : `zdefiniowanych stron (${definedSummary})`;
+
+        findings.push({
+          id: `presend_pair_${idx++}`,
+          category: 'pre_send',
+          severity: 'warning',
+          ruleId: 'confusable_pair',
+          title: `Do sprawdzenia: niespójna rola strony („${m[0]}” wobec ${targetHint})`,
+          description: `W treści użyto określenia „${m[0]}”, choć w umowie zdefiniowano role ${definedSummary}. Sprawdź, czy klauzula nie została skopiowana z innego wzoru.`,
+          why: 'Używanie obcej nazwy strony (np. Zleceniodawca zamiast Zamawiający) może wywołać spór co do tego, na kim ciąży dany obowiązek.',
+          anchorId: entry.anchorId,
+          locationLabel: entry.locationLabel,
+          excerpt: makeExcerpt(entry.text, m.index, m[0].length),
+        });
+      }
+    }
+  }
+
+  // 1d. Intra-pair role inversion & self-directed obligations (najemca/wynajmujący, zleceniodawca/zleceniobiorca, zamawiający/wykonawca)
+  const invertedRules: Array<{
+    re: RegExp;
+    excludeRe?: RegExp;
+    title: string;
+    description: string;
+    why: string;
+  }> = [
+    {
+      re: /\bWynajmując\p{L}*\b[^.?!;]{0,60}\b(?:zapłaci|płaci|uiszcza|uiści|zobowiązuje\s+się\s+(?:do\s+)?(?:zapłaty|uiszczania))\b[^.?!;]{0,50}\bczynsz\p{L}*\b/iu,
+      excludeRe: /\b(?:nie\s+(?:płaci|uiszcza)|zwrot\p{L}*\s+czynsz|otrzymuje)\b/iu,
+      title: 'Do sprawdzenia: możliwa zamiana ról „Wynajmujący” / „Najemca” (zapłata czynszu)',
+      description: 'Zapis wskazuje, że to Wynajmujący płaci czynsz. W umowie najmu (art. 659 k.c.) czynsz płaci Najemca, a Wynajmujący oddaje rzecz do używania.',
+      why: 'Pomylenie pary Wynajmujący / Najemca odwraca główne świadczenie umowy najmu.',
+    },
+    {
+      re: /\bNajemc\p{L}*\b[^.?!;]{0,40}\b(?:oddaje|przekazuje)\b[^.?!;]{0,40}\b(?:do\s+używania|w\s+najem)\b/iu,
+      excludeRe: /\b(?:podnajem|podnajm|zwrot|zwraca|po\s+zakończeniu|z\s+powrotem)\b/iu,
+      title: 'Do sprawdzenia: możliwa zamiana ról „Najemca” / „Wynajmujący” (oddanie do używania)',
+      description: 'Zapis wskazuje, że to Najemca oddaje przedmiot w najem / do używania. Sprawdź, czy nie chodzi o Wynajmującego (chyba że klauzula dotyczy podnajmu).',
+      why: 'Pomylenie pary Najemca / Wynajmujący odwraca obowiązek wydania przedmiotu najmu.',
+    },
+    {
+      re: /\bWykonawc\p{L}*\b[^.?!;]{0,40}\b(?:zapłaci|wypłaci)\b[^.?!;]{0,30}\bZamawiając\p{L}*\b[^.?!;]{0,40}\bwynagrodzeni\p{L}*\b/iu,
+      excludeRe: /\b(?:zwrot|zwróci|kara\s+umown|karę\s+umown)\b/iu,
+      title: 'Do sprawdzenia: możliwa zamiana ról „Wykonawca” / „Zamawiający” (zapłata wynagrodzenia)',
+      description: 'Zapis wskazuje, że Wykonawca wypłaca Zamawiającemu wynagrodzenie. Sprawdź kierunek świadczenia.',
+      why: 'Odwrotne wpisanie ról Wykonawca / Zamawiający przypisuje obowiązek zapłaty niewłaściwej stronie.',
+    },
+    {
+      re: /\bZleceniobiorc\p{L}*\b[^.?!;]{0,40}\b(?:zapłaci|wypłaci)\b[^.?!;]{0,30}\bZleceniodawc\p{L}*\b[^.?!;]{0,40}\bwynagrodzeni\p{L}*\b/iu,
+      excludeRe: /\b(?:zwrot|zwróci|kara\s+umown|karę\s+umown)\b/iu,
+      title: 'Do sprawdzenia: możliwa zamiana ról „Zleceniobiorca” / „Zleceniodawca” (zapłata wynagrodzenia)',
+      description: 'Zapis wskazuje, że Zleceniobiorca wypłaca Zleceniodawcy wynagrodzenie. Sprawdź kierunek świadczenia.',
+      why: 'Odwrotne wpisanie ról Zleceniobiorca / Zleceniodawca przypisuje obowiązek zapłaty niewłaściwej stronie.',
+    },
+  ];
+
+  const selfDirectedRe =
+    /\b(Zamawiając|Wykonawc|Zleceniodawc|Zleceniobiorc|Wynajmując|Najemc)\p{L}*\b[^.?!;]{0,40}\b(?:zapłaci|wypłaci|przekaże|wyda|dostarczy|zwróci)\b[^.?!;]{0,20}\b\1\p{L}*\b/iu;
+
+  for (const entry of entries) {
+    const sentences = entry.text.split(/(?<=[.?!;])\s+/);
+    let offset = 0;
+    for (const sentence of sentences) {
+      for (const rule of invertedRules) {
+        const m = rule.re.exec(sentence);
+        if (m && (!rule.excludeRe || !rule.excludeRe.test(sentence))) {
+          findings.push({
+            id: `presend_pair_${idx++}`,
+            category: 'pre_send',
+            severity: 'warning',
+            ruleId: 'confusable_pair',
+            title: rule.title,
+            description: rule.description,
+            why: rule.why,
+            anchorId: entry.anchorId,
+            locationLabel: entry.locationLabel,
+            excerpt: makeExcerpt(entry.text, offset + m.index, m[0].length),
+          });
+        }
+      }
+
+      const selfMatch = selfDirectedRe.exec(sentence);
+      if (selfMatch) {
+        findings.push({
+          id: `presend_pair_${idx++}`,
+          category: 'pre_send',
+          severity: 'warning',
+          ruleId: 'confusable_pair',
+          title: `Do sprawdzenia: ta sama rola po obu stronach świadczenia („${selfMatch[0].split(/\s+/)[0]}”)`,
+          description: `W jednym zdaniu ta sama strona występuje jako zobowiązany i uprawniony. Sprawdź, czy nie zamieniono nazw stron w parze.`,
+          why: 'Błąd „kopiuj–wklej” powodujący, że strona ma spełnić świadczenie na własną rzecz, czyni postanowienie bezskutecznym.',
+          anchorId: entry.anchorId,
+          locationLabel: entry.locationLabel,
+          excerpt: makeExcerpt(entry.text, offset + selfMatch.index, selfMatch[0].length),
+        });
+      }
+
+      offset += sentence.length + 1;
+    }
+  }
+
+  // 2. Confusable pair: odstąpienie / wypowiedzenie
+  let firstOdst: { entry: FlatParagraphEntry; match: RegExpExecArray } | undefined;
+  let firstWypow: { entry: FlatParagraphEntry; match: RegExpExecArray } | undefined;
+  let flaggedOdstWypowSamePara = false;
+
+  for (const entry of entries) {
+    const mOdst = ODSTAPIENIE_RE.exec(entry.text);
+    const mWypow = WYPOWIEDZENIE_RE.exec(entry.text);
+    if (mOdst && !firstOdst) firstOdst = { entry, match: mOdst };
+    if (mWypow && !firstWypow) firstWypow = { entry, match: mWypow };
+
+    if (mOdst && mWypow) {
+      flaggedOdstWypowSamePara = true;
+      const hasNoticePeriod = /\bokres(?:em|u|ie|y)?\s+wypowiedzenia\b/iu.test(entry.text);
+      findings.push({
+        id: `presend_pair_${idx++}`,
+        category: 'pre_send',
+        severity: 'warning',
+        ruleId: 'confusable_pair',
+        title: 'Do sprawdzenia: „odstąpienie” i „wypowiedzenie” w tym samym akapicie',
+        description: hasNoticePeriod
+          ? 'W akapicie połączono odstąpienie od umowy z okresem wypowiedzenia. Odstąpienie działa co do zasady ze skutkiem wstecznym (ex tunc) i nie ma okresu wypowiedzenia — zweryfikuj właściwy tryb zakończenia umowy.'
+          : 'W jednym akapicie użyto jednocześnie pojęć „odstąpienie” (skutek ex tunc) i „wypowiedzenie” (skutek ex nunc). Sprawdź, czy oba tryby zostały użyte świadomie.',
+        why: 'Odstąpienie od umowy i jej wypowiedzenie wywołują odmienne skutki prawne i podatkowe (zwrot świadczeń vs zakończenie na przyszłość).',
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        excerpt: makeExcerpt(entry.text, Math.min(mOdst.index, mWypow.index), Math.max(mOdst[0].length, mWypow[0].length)),
+      });
+    }
+  }
+
+  if (!flaggedOdstWypowSamePara && firstOdst && firstWypow) {
+    const first =
+      entries.indexOf(firstOdst.entry) <= entries.indexOf(firstWypow.entry)
+        ? { label: 'odstąpienie', loc: firstOdst.entry.locationLabel }
+        : { label: 'wypowiedzenie', loc: firstWypow.entry.locationLabel };
+    const second =
+      entries.indexOf(firstOdst.entry) <= entries.indexOf(firstWypow.entry)
+        ? { label: 'wypowiedzenie', item: firstWypow }
+        : { label: 'odstąpienie', item: firstOdst };
+
+    findings.push({
+      id: `presend_pair_${idx++}`,
+      category: 'pre_send',
+      severity: 'warning',
+      ruleId: 'confusable_pair',
+      title: 'Do sprawdzenia: w dokumencie występują oba pojęcia „odstąpienie” i „wypowiedzenie”',
+      description: `Wcześniej (${first.loc}) użyto pojęcia „${first.label}”, a w tym miejscu „${second.label}”. Sprawdź, czy zróżnicowanie trybów zakończenia umowy jest zamierzone.`,
+      why: 'Niespójne stosowanie odstąpienia (ex tunc) i wypowiedzenia (ex nunc) w jednej umowie rodzi ryzyko sporu o ważność rozwiązania umowy.',
+      anchorId: second.item.entry.anchorId,
+      locationLabel: second.item.entry.locationLabel,
+      excerpt: makeExcerpt(second.item.entry.text, second.item.match.index, second.item.match[0].length),
+    });
+  }
+
+  // 3. Confusable pair: kara umowna / odszkodowanie
+  for (const entry of entries) {
+    const monetaryMatch = MONETARY_PENALTY_RE.exec(entry.text);
+    if (monetaryMatch) {
+      findings.push({
+        id: `presend_pair_${idx++}`,
+        category: 'pre_send',
+        severity: 'warning',
+        ruleId: 'confusable_pair',
+        title: 'Do sprawdzenia: kara umowna przy zobowiązaniu pieniężnym',
+        description: 'W akapicie połączono karę umowną z opóźnieniem lub zwłoką w zapłacie. Zgodnie z art. 483 § 1 k.c. karę umowną można zastrzec wyłącznie za zobowiązanie niepieniężne.',
+        why: 'Kara umowna za opóźnienie w płatności pieniężnej jest nieważna; dla świadczeń pieniężnych właściwe są odsetki.',
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        excerpt: makeExcerpt(entry.text, monetaryMatch.index, monetaryMatch[0].length),
+      });
+    }
+
+    const mKara = KARA_UMOWNA_RE.exec(entry.text);
+    const mOdsz = ODSZKODOWANIE_RE.exec(entry.text);
+    if (mKara && mOdsz && !SUPPLEMENTARY_DAMAGES_RE.test(entry.text)) {
+      findings.push({
+        id: `presend_pair_${idx++}`,
+        category: 'pre_send',
+        severity: 'warning',
+        ruleId: 'confusable_pair',
+        title: 'Do sprawdzenia: „kara umowna” i „odszkodowanie” w tym samym akapicie',
+        description: 'W akapicie występują obok siebie „kara umowna” i „odszkodowanie” bez typowego zastrzeżenia odszkodowania uzupełniającego (art. 484 § 1 k.c.). Sprawdź, czy pojęcia nie zostały użyte zamiennie.',
+        why: 'Kara umowna przysługuje bez wykazywania wysokości szkody, natomiast odszkodowanie na zasadach ogólnych wymaga jej udowodnienia; ich pomieszanie osłabia egzekwowalność roszczenia.',
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        excerpt: makeExcerpt(entry.text, Math.min(mKara.index, mOdsz.index), Math.max(mKara[0].length, mOdsz[0].length)),
+      });
+    }
+  }
+
+  return findings;
+}
+
+function auditPolishTypography(
+  entries: FlatParagraphEntry[],
+  options?: LegalAuditOptions
+): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+  let idx = 1;
+
+  for (const entry of entries) {
+    const text = entry.text;
+    if (!text.trim()) continue;
+    const masked = maskUrls(text);
+
+    // 1. Straight double quotes "..." instead of „...”
+    const quoteMatches = [...masked.matchAll(/"[^"\r\n]*\p{L}[^"\r\n]*"/gu)];
+    if (quoteMatches.length > 0) {
+      const sample = quoteMatches
+        .slice(0, 3)
+        .map((m) => m[0])
+        .join(', ');
+      findings.push({
+        id: `presend_typo_quotes_${idx++}`,
+        category: 'pre_send',
+        severity: 'info',
+        ruleId: 'typography_quotes',
+        title:
+          quoteMatches.length === 1
+            ? `Cudzysłowy proste zamiast polskich: ${quoteMatches[0][0]}`
+            : `Cudzysłowy proste zamiast polskich (${quoteMatches.length})`,
+        description: `Wykryto cudzysłowy proste ("…") zamiast polskich cudzysłowów drukarskich („…”): ${sample}.`,
+        why: 'W polskiej typografii prawnej stosuje się cudzysłowy dolny i górny („…”), a nie znaki maszynowe ("…").',
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        excerpt: makeExcerpt(text, quoteMatches[0].index!, quoteMatches[0][0].length),
+      });
+    }
+
+    // 2. Hyphen instead of en-dash between spaces or in ranges (excluding postal codes, NIP, ISO dates, hyphenated words)
+    const dashHits: Array<{ start: number; token: string }> = [];
+    const addDashHit = (start: number, token: string) => {
+      if (dashHits.some((h) => Math.abs(h.start - start) <= 2)) return;
+      dashHits.push({ start, token });
+    };
+
+    for (const m of masked.matchAll(/(?<=\S)[ \u00A0]-[ \u00A0](?=\S)/g)) {
+      addDashHit(m.index!, ' - ');
+    }
+    for (const m of masked.matchAll(/(?<![\d:-])\d{1,2}:\d{2}-\d{1,2}:\d{2}(?![\d:-])/g)) {
+      addDashHit(m.index!, m[0]);
+    }
+    for (const m of masked.matchAll(/(?<![\p{L}\d/-])(\d{1,4})-(\d{1,4})(?![\p{L}\d/-])/gu)) {
+      const a = m[1];
+      const b = m[2];
+      // Exclude Polish postal codes (00-001) and zero-padded codes (01-05)
+      if (a.length === 2 && b.length === 3) continue;
+      if (a.length >= 2 && a.startsWith('0')) continue;
+      if (Number(a) >= Number(b)) continue;
+      addDashHit(m.index!, m[0]);
+    }
+    for (const m of masked.matchAll(/(?:§|art\.|ust\.|pkt)\s*(\d+[a-z]?-\d+[a-z]?)\b/gi)) {
+      addDashHit(m.index!, m[0]);
+    }
+
+    if (dashHits.length > 0) {
+      dashHits.sort((a, b) => a.start - b.start);
+      const sample = dashHits
+        .slice(0, 3)
+        .map((h) => `„${h.token.trim() || '-'}”`)
+        .join(', ');
+      findings.push({
+        id: `presend_typo_dash_${idx++}`,
+        category: 'pre_send',
+        severity: 'info',
+        ruleId: 'typography_dash',
+        title:
+          dashHits.length === 1
+            ? `Łącznik (-) zamiast półpauzy (–): ${dashHits[0].token.trim() === '-' ? 'między spacjami' : dashHits[0].token}`
+            : `Łącznik (-) zamiast półpauzy (–) (${dashHits.length} miejsc)`,
+        description: `Wykryto łącznik (-) między spacjami lub w zakresie liczbowym/czasowym (${sample}). W języku polskim w tych miejscach stosuje się półpauzę (–).`,
+        why: 'Półpauza (–) odróżnia wtrącenia i zakresy (np. 7–14 dni, 8:00–16:00) od łącznika w wyrazach złożonych.',
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        excerpt: makeExcerpt(text, dashHits[0].start, dashHits[0].token.length),
+      });
+    }
+
+    // 3. Double spaces between words
+    const doubleSpaces = [...masked.matchAll(/(?<=\S) {2,}(?=\S)/g)];
+    if (doubleSpaces.length > 0) {
+      findings.push({
+        id: `presend_typo_space_${idx++}`,
+        category: 'pre_send',
+        severity: 'info',
+        ruleId: 'typography_double_space',
+        title:
+          doubleSpaces.length === 1
+            ? 'Podwójna spacja w akapicie'
+            : `Podwójne spacje w akapicie (${doubleSpaces.length})`,
+        description: `W akapicie wykryto wielokrotne spacje między wyrazami (${doubleSpaces.length}). Usuń nadmiarowe odstępy przed wysłaniem lub eksportem do PDF.`,
+        why: 'Podwójne spacje tworzą widoczne luki w wyjustowanym tekście umowy lub pisma procesowego.',
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        excerpt: makeExcerpt(text, doubleSpaces[0].index!, doubleSpaces[0][0].length),
+      });
+    }
+
+    // 4. Opt-in grouped check: missing NBSP after single-letter conjunctions/prepositions (a, i, o, u, w, z)
+    if (options?.includeOrphanSpaces) {
+      const orphanHits: Array<{ start: number; letter: string }> = [];
+      for (const m of masked.matchAll(/(?<=^|[\s(„«])([aiouwzAIOUWZ]) (?=\S)/gu)) {
+        const start = m.index!;
+        const before = masked.slice(Math.max(0, start - 8), start);
+        if (/(?:lit\.|pkt)\s+$/i.test(before)) continue;
+        orphanHits.push({ start, letter: m[1] });
+      }
+      if (orphanHits.length > 0) {
+        const sample = orphanHits
+          .slice(0, 4)
+          .map((h) => `„${h.letter} ”`)
+          .join(', ');
+        findings.push({
+          id: `presend_typo_orphans_${idx++}`,
+          category: 'pre_send',
+          severity: 'info',
+          ruleId: 'typography_orphans',
+          title: `Brak twardych spacji po jednoliterowych wyrazach (${orphanHits.length})`,
+          description: `W akapicie po jednoliterowych spójnikach lub przyimkach (a, i, o, u, w, z) użyto zwykłej spacji zamiast twardej spacji: ${sample}${orphanHits.length > 4 ? '…' : ''}.`,
+          why: 'Zwykła spacja po jednoliterowym spójniku lub przyimku może zostawić samotną literę na końcu wiersza na wydruku lub w PDF.',
+          anchorId: entry.anchorId,
+          locationLabel: entry.locationLabel,
+          excerpt: makeExcerpt(text, orphanHits[0].start, 2),
+        });
+      }
+    }
+  }
+
+  return findings;
+}
+
+function auditHyperlinksAndUrls(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+  let idx = 1;
+
+  for (const entry of entries) {
+    const plainChunks: string[] = [];
+    const flushPlainUrls = () => {
+      if (plainChunks.length === 0) return;
+      const chunkText = plainChunks.join('');
+      plainChunks.length = 0;
+
+      const urls: Array<{ url: string; index: number }> = [];
+      for (const m of chunkText.matchAll(PLAIN_URL_RE)) {
+        const cleaned = m[0].replace(/[.,;:!?)\]]+$/, '');
+        if (cleaned.length >= 7) {
+          urls.push({ url: cleaned, index: m.index! });
+        }
+      }
+      if (urls.length === 0) return;
+
+      const uniqueUrls = Array.from(new Set(urls.map((u) => u.url)));
+      const sample = uniqueUrls.slice(0, 3).join(', ');
+      findings.push({
+        id: `presend_plain_url_${idx++}`,
+        category: 'pre_send',
+        severity: 'info',
+        ruleId: 'plain_url',
+        title:
+          uniqueUrls.length === 1
+            ? `Adres URL jako zwykły tekst: ${uniqueUrls[0]}`
+            : `Adresy URL jako zwykły tekst (${uniqueUrls.length})`,
+        description: `W akapicie wykryto niepodlinkowany adres internetowy: ${sample}. Sprawdź poprawność adresu oraz czy przed wysłaniem lub złożeniem do sądu powinien być aktywnym łączem czy zwykłym tekstem.`,
+        why: 'Zwykły tekst z adresem URL bywa ucięty lub nieklikalny po eksporcie do PDF, a w pismach procesowych warto świadomie zdecydować o formie odnośnika.',
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        excerpt: makeExcerpt(chunkText, urls[0].index, urls[0].url.length),
+      });
+    };
+
+    for (const seg of entry.paragraph.segments) {
+      if (seg.type === 'del') continue;
+
+      const isHyperlinkField =
+        seg.rawInlineKind === 'field' && Boolean(seg.rawInlineXml && /\bHYPERLINK\b/i.test(seg.rawInlineXml));
+      const isHyperlink = seg.rawInlineKind === 'hyperlink' || isHyperlinkField;
+
+      if (!isHyperlink) {
+        plainChunks.push(seg.text);
+        continue;
+      }
+
+      flushPlainUrls();
+
+      let issue = seg.hyperlinkIssue;
+      let detail = seg.hyperlinkDetail;
+      if (!issue && seg.rawInlineKind === 'hyperlink' && seg.rawInlineXml) {
+        const openTag = seg.rawInlineXml.match(/<w:hyperlink\b[^>]*>/)?.[0] ?? '';
+        if (!/\br:id\s*=/.test(openTag) && !/\bw:anchor\s*=/.test(openTag)) {
+          issue = 'no_target';
+        }
+      }
+
+      if (!issue) continue;
+
+      const label = seg.text.trim() || '(bez tekstu)';
+      if (issue === 'missing_rel') {
+        findings.push({
+          id: `presend_link_${idx++}`,
+          category: 'pre_send',
+          severity: 'info',
+          ruleId: 'hyperlink_broken',
+          title: `Uszkodzone hiperłącze: „${label}”`,
+          description: `Hiperłącze „${label}” odwołuje się do brakującej relacji („${detail ?? ''}”) w pakiecie dokumentu i nie otworzy żadnego adresu.`,
+          why: 'Uszkodzone hiperłącza nie działają u odbiorcy ani w sądzie i mogą sprawiać wrażenie niekompletnego dokumentu.',
+          anchorId: entry.anchorId,
+          locationLabel: entry.locationLabel,
+          excerpt: entry.text.slice(0, 140),
+        });
+      } else if (issue === 'missing_anchor') {
+        findings.push({
+          id: `presend_link_${idx++}`,
+          category: 'pre_send',
+          severity: 'info',
+          ruleId: 'hyperlink_broken',
+          title: `Uszkodzone hiperłącze wewnętrzne: „${label}”`,
+          description: `Hiperłącze wewnętrzne „${label}” wskazuje nieistniejącą zakładkę „${detail ?? ''}” w dokumencie.`,
+          why: 'Odesłanie do usuniętej zakładki nie przenosi czytelnika we właściwe miejsce umowy lub pisma.',
+          anchorId: entry.anchorId,
+          locationLabel: entry.locationLabel,
+          excerpt: entry.text.slice(0, 140),
+        });
+      } else if (issue === 'local_file') {
+        findings.push({
+          id: `presend_link_${idx++}`,
+          category: 'pre_send',
+          severity: 'info',
+          ruleId: 'hyperlink_broken',
+          title: `Hiperłącze do pliku lokalnego: „${label}”`,
+          description: `Hiperłącze „${label}” wskazuje lokalną ścieżkę na dysku (${detail ?? seg.hyperlinkTarget ?? ''}), która nie będzie działać poza komputerem autora.`,
+          why: 'Link do pliku lokalnego jest nieczynny dla klienta i sądu, a dodatkowo może ujawnić wewnętrzne nazwy katalogów kancelarii.',
+          anchorId: entry.anchorId,
+          locationLabel: entry.locationLabel,
+          excerpt: entry.text.slice(0, 140),
+        });
+      } else if (issue === 'invalid_url') {
+        findings.push({
+          id: `presend_link_${idx++}`,
+          category: 'pre_send',
+          severity: 'info',
+          ruleId: 'hyperlink_broken',
+          title: `Nieprawidłowy adres hiperłącza: „${label}”`,
+          description: `Hiperłącze „${label}” ma niepoprawny adres docelowy (${detail ?? seg.hyperlinkTarget ?? ''}).`,
+          why: 'Błędnie zapisany adres hiperłącza nie otworzy się u odbiorcy ani po eksporcie do PDF.',
+          anchorId: entry.anchorId,
+          locationLabel: entry.locationLabel,
+          excerpt: entry.text.slice(0, 140),
+        });
+      } else {
+        findings.push({
+          id: `presend_link_${idx++}`,
+          category: 'pre_send',
+          severity: 'info',
+          ruleId: 'hyperlink_inactive',
+          title: `Nieaktywne hiperłącze: „${label}”`,
+          description: `Hiperłącze „${label}” nie posiada adresu docelowego ani zakładki i pozostaje nieaktywne.`,
+          why: 'Puste hiperłącze wygląda jak aktywny odnośnik, ale po kliknięciu nie prowadzi do żadnego źródła.',
+          anchorId: entry.anchorId,
+          locationLabel: entry.locationLabel,
+          excerpt: entry.text.slice(0, 140),
+        });
+      }
+    }
+
+    flushPlainUrls();
+  }
+
+  return findings;
+}
+
+function auditPreSend(entries: FlatParagraphEntry[], options?: LegalAuditOptions): LegalAuditFinding[] {
+  return [
+    ...auditPlaceholders(entries),
+    ...auditConfusablePairs(entries),
+    ...auditPolishTypography(entries, options),
+    ...auditHyperlinksAndUrls(entries),
+  ];
+}
+
+export const DEFAULT_AUDIT_CHECKS: AuditCheckType[] = ['definitions', 'cross_refs', 'citations', 'pre_send'];
+
+export function runLegalAudit(
+  model: DocumentModel,
+  checks: AuditCheckType[] = DEFAULT_AUDIT_CHECKS,
+  options?: LegalAuditOptions
+): LegalAuditReport {
+  const entries = flattenParagraphs(model.blocks);
+  const findings: LegalAuditFinding[] = [];
+  let crossRefSummary: CrossRefAuditSummary = {
+    totalReferencesFound: 0,
+    checkedReferences: 0,
+    brokenReferences: 0,
+    uncheckedReferences: 0,
+    uncheckedAutoNumberedCount: 0,
+    summarySentence: 'Audyt nie uruchamiał kontroli odesłań.',
+  };
+
+  if (checks.includes('definitions')) {
+    findings.push(...auditDefinitions(entries));
+  }
+  if (checks.includes('cross_refs')) {
+    const xref = auditCrossReferences(entries);
+    findings.push(...xref.findings);
+    crossRefSummary = xref.summary;
+  }
+  if (checks.includes('citations')) {
+    findings.push(...auditCitations(model, entries));
+  }
+  if (checks.includes('pre_send')) {
+    findings.push(...auditPreSend(entries, options));
+  }
+
+  const definitions = findings.filter((f) => f.category === 'definitions').length;
+  const crossRefs = findings.filter((f) => f.category === 'cross_refs').length;
+  const citations = findings.filter((f) => f.category === 'citations').length;
+  const preSend = findings.filter((f) => f.category === 'pre_send').length;
+
+  return {
+    docId: model.docId,
+    docRevision: model.docRevision,
+    generatedAt: new Date().toISOString(),
+    checksRun: checks,
+    crossRefSummary,
+    summary: {
+      total: findings.length,
+      definitions,
+      crossRefs,
+      citations,
+      preSend,
+      openVerificationFlags: countOpenVerificationFlags(model),
+    },
+    findings,
+  };
+}
+
+export function countOpenVerificationFlags(model: DocumentModel): number {
+  let count = 0;
+  const seenChangeIds = new Set<string>();
+
+  const inspectPara = (para: ParagraphBlock) => {
+    for (const seg of para.segments) {
+      if (seg.type === 'ins') {
+        const isOpen = seg.verifications?.length
+          ? hasOpenVerificationFlag(seg.verifications)
+          : Boolean(seg.needsVerification);
+        if (isOpen) {
+          const key = seg.changeId || seg.id;
+          if (!seenChangeIds.has(key)) {
+            seenChangeIds.add(key);
+            count++;
+          }
+        }
+      }
+    }
+  };
+
+  for (const block of model.blocks) {
+    if (block.kind === 'paragraph') {
+      inspectPara(block);
+    } else if (block.kind === 'table') {
+      for (const row of block.rows) {
+        for (const cell of row.cells) {
+          for (const para of cell.paragraphs) {
+            inspectPara(para);
+          }
+        }
+      }
+    }
+  }
+
+  for (const comment of model.comments) {
+    if (!comment.resolved) {
+      const commentOpen = comment.verifications?.length
+        ? hasOpenVerificationFlag(comment.verifications)
+        : Boolean(comment.needsVerification);
+      if (commentOpen) count++;
+    }
+    for (const reply of comment.replies) {
+      const replyOpen = reply.verifications?.length
+        ? hasOpenVerificationFlag(reply.verifications)
+        : Boolean(reply.needsVerification);
+      if (replyOpen) count++;
+    }
+  }
+
+  return count;
+}
+
+function applyTypographyToRuns(runs: string[]): string[] {
+  type Edit = { start: number; end: number; text: string };
+  const replace = (pattern: RegExp, matches: (match: RegExpMatchArray) => Edit[]) => {
+    const edits = Array.from(runs.join('').matchAll(pattern)).flatMap(matches);
+    if (!edits.length) return;
+    let start = 0;
+    let index = 0;
+    runs = runs.map((run) => {
+      const end = start + run.length;
+      let cursor = start;
+      let output = '';
+      while (index < edits.length && edits[index].start < end) {
+        const edit = edits[index];
+        output += run.slice(cursor - start, Math.max(cursor, edit.start) - start);
+        if (edit.start >= start) output += edit.text;
+        cursor = Math.min(end, edit.end);
+        if (edit.end > end) break;
+        index++;
+      }
+      output += run.slice(cursor - start);
+      start = end;
+      return output;
+    });
+  };
+  const replaceSpace = (match: RegExpMatchArray): Edit[] => {
+    const start = match.index! + match[1].length;
+    return [{ start, end: match.index! + match[0].length - match[2].length, text: '\u00A0' }];
+  };
+  replace(/ - /g, ({ index }) => [{ start: index! + 1, end: index! + 2, text: '–' }]);
+  replace(/"([^"\r\n]+)"/g, (match) => {
+    const start = match.index!;
+    const end = start + match[0].length;
+    return [{ start, end: start + 1, text: '„' }, { start: end - 1, end, text: '”' }];
+  });
+  // R5b-B2: the character before the letter is looked at, not consumed, so single-letter words one after another
+  // (`a w szczególności`) all get their no-break space in one pass; the rules give the final text at once (a second
+  // pass changes nothing), which folio's rewrite of an insertion relies on.
+  replace(/(?<=^|[\s(„])([wziaouWZIAOU]) (?=\S)/g, (match) => {
+    const end = match.index! + match[0].length;
+    return [{ start: end - 1, end, text: '\u00A0' }];
+  });
+  replace(/(\d)\s+(zł|PLN|EUR|USD|%|r\.)/g, replaceSpace);
+  replace(/(§|nr|ust\.|pkt|art\.)\s+(\d)/gi, replaceSpace);
+  return runs;
+}
+
+export function applyPolishTypographyToText(text: string): string {
+  return applyTypographyToRuns([text])[0];
+}
+
+export interface TypographyApplyResult {
+  status: 'applied' | 'rejected';
+  reason?: string;
+  updatedSegments: number;
+  docRevision: number;
+}
+
+/**
+ * One segment the typography rules change: the plain text of the whole document (`full_clean_no_track_changes`) or an
+ * insertion of the assistant (both scopes). R5b: both engines read the same list, so the rules are the same.
+ */
+export interface TypographyUpdate {
+  para: ParagraphBlock;
+  segment: TextSegment;
+  text: string;
+  runs: TextSegment['revisionRuns'];
+}
+
+/** The segments the typography of `scope` changes, with their new text; changes nothing. */
+export function typographyUpdates(model: DocumentModel, scope: TypographyScope): TypographyUpdate[] {
+  const updates: TypographyUpdate[] = [];
+  const paragraphs = model.blocks.flatMap((block) => block.kind === 'paragraph'
+    ? [block] : block.rows.flatMap((row) => row.cells.flatMap((cell) => cell.paragraphs)));
+  for (const para of paragraphs) {
+    let plain: TextSegment[] = [];
+    const flushPlain = () => {
+      if (!plain.length) return;
+      const texts = applyTypographyToRuns(plain.map((segment) => segment.text));
+      plain.forEach((segment, i) => {
+        if (texts[i] !== segment.text) updates.push({ para, segment, text: texts[i], runs: undefined });
+      });
+      plain = [];
+    };
+    for (const seg of para.segments) {
+      if (seg.type === 'text' && !seg.rawInlineXml && scope === 'full_clean_no_track_changes') {
+        plain.push(seg);
+        continue;
+      }
+      flushPlain();
+      if (seg.type !== 'ins' || seg.rawRevisionXml || (seg.author && seg.author !== 'Asystent')) continue;
+      const sourceRuns = seg.revisionRuns ?? [seg];
+      const texts = applyTypographyToRuns(sourceRuns.map((run) => run.text));
+      const text = texts.join('');
+      if (text === seg.text) continue;
+      const runs = seg.revisionRuns?.map((run, i) => ({ ...run, text: texts[i] }));
+      updates.push({ para, segment: seg, text, runs });
+    }
+    flushPlain();
+  }
+  return updates;
+}
+
+/** The safety lock both engines give for whole-document typography in review mode. */
+export const TYPOGRAPHY_REVIEW_LOCK =
+  'Blokada bezpieczeństwa: typografia dla całego dokumentu jest zablokowana w trybie „Recenzja umowy” (Track Changes), aby nie zalać umowy drugiej strony setkami dymków. Użyj zakresu „new_changes_only” albo przełącz na tryb „Własny projekt”.';
+
+export function applyTypographyToDocument(
+  model: DocumentModel,
+  scope: TypographyScope
+): TypographyApplyResult {
+  if (scope === 'full_clean_no_track_changes' && model.mode === 'review') {
+    return {
+      status: 'rejected',
+      reason: TYPOGRAPHY_REVIEW_LOCK,
+      updatedSegments: 0,
+      docRevision: model.docRevision,
+    };
+  }
+
+  const updates = typographyUpdates(model, scope);
+  const blocker = updates.find(({ para }) => para.paragraphRewriteBlocker)?.para.paragraphRewriteBlocker;
+  if (blocker) {
+    return { status: 'rejected', reason: blocker, updatedSegments: 0, docRevision: model.docRevision };
+  }
+
+  if (updates.length > 0) {
+    const dirty = new Set(model.dirtyAnchors ?? []);
+    for (const { para, segment, text, runs } of updates) {
+      segment.text = text;
+      segment.revisionRuns = runs;
+      para.dirty = true;
+      dirty.add(para.anchorId);
+    }
+    model.dirtyAnchors = Array.from(dirty);
+    model.docRevision += 1;
+  }
+
+  return {
+    status: 'applied',
+    updatedSegments: updates.length,
+    docRevision: model.docRevision,
+  };
+}

@@ -1,0 +1,240 @@
+/**
+ * Finding (or starting) the local hub for the MCP stdio server, independent of the working directory
+ * (BEZ-07). The hub publishes `hub-<port>.json` in a per-user 0700 state directory (see hub/discovery.ts).
+ */
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ensureStateDir, hubStateDir, listHubDescriptors, type HubDescriptor } from '../hub/discovery';
+
+export interface McpOptions {
+  workspace?: string;
+  port?: number;
+  author?: string;
+  noOpen: boolean;
+  printUrl: boolean;
+  unknown: string[];
+}
+
+const VALUE_FLAGS = new Set(['--workspace', '--port', '--author']);
+
+/** Parses `--workspace`, `--port`, `--author`, `--no-open`, `--print-url` (also `--flag=value`). Throws a Polish sentence on bad input. */
+export function parseMcpArgs(argv: string[], cwd = process.cwd()): McpOptions {
+  const options: McpOptions = { noOpen: false, printUrl: false, unknown: [] };
+  for (let i = 0; i < argv.length; i++) {
+    let flag = argv[i];
+    let value: string | undefined;
+    const eq = flag.indexOf('=');
+    if (flag.startsWith('--') && eq > 0) {
+      value = flag.slice(eq + 1);
+      flag = flag.slice(0, eq);
+    }
+    if (flag === '--no-open') options.noOpen = true;
+    else if (flag === '--print-url') options.printUrl = true;
+    else if (VALUE_FLAGS.has(flag)) {
+      if (value === undefined) {
+        value = argv[i + 1];
+        if (value === undefined || value.startsWith('--')) throw new Error(`Brak wartości dla ${flag}.`);
+        i++;
+      }
+      if (flag === '--workspace') {
+        if (!value.trim()) throw new Error('Brak wartości dla --workspace.');
+        options.workspace = path.resolve(cwd, value.replace(/^~(?=$|[\\/])/, os.homedir()));
+      } else if (flag === '--port') {
+        const port = Number(value);
+        if (!/^\d+$/.test(value) || port > 65535) {
+          throw new Error(`Nieprawidłowy numer portu „${value}” (oczekiwano liczby 0–65535).`);
+        }
+        if (port > 0) options.port = port;
+      } else {
+        options.author = value;
+      }
+    } else {
+      options.unknown.push(argv[i]);
+    }
+  }
+  return options;
+}
+
+function realpathOrResolve(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+export type HubChoice =
+  | { kind: 'found'; hub: HubDescriptor }
+  | { kind: 'mismatch'; hub: HubDescriptor; requested: string }
+  | { kind: 'none' };
+
+/** Picks a running hub for the requested port/workspace (pure: the caller supplies the descriptors). */
+export function chooseHub(descriptors: HubDescriptor[], options: Pick<McpOptions, 'port' | 'workspace'>): HubChoice {
+  const byPort = options.port ? descriptors.filter((d) => d.port === options.port) : descriptors;
+  if (byPort.length === 0) return { kind: 'none' };
+  if (!options.workspace) return { kind: 'found', hub: byPort[0] };
+  const requested = realpathOrResolve(options.workspace);
+  const match = byPort.find((d) => d.workspace === requested);
+  if (match) return { kind: 'found', hub: match };
+  if (options.port) return { kind: 'mismatch', hub: byPort[0], requested };
+  return { kind: 'none' };
+}
+
+export function hubBaseUrl(hub: Pick<HubDescriptor, 'port' | 'host'>): string {
+  const host = hub.host === '::1' ? '[::1]' : hub.host || '127.0.0.1';
+  return `http://${host}:${hub.port}`;
+}
+
+async function isHealthy(hub: HubDescriptor): Promise<boolean> {
+  try {
+    const response = await fetch(`${hubBaseUrl(hub)}/api/health`, { signal: AbortSignal.timeout(1500) });
+    const body = (await response.json()) as { service?: string };
+    return response.ok && body.service === 'lex-docx-mcp-hub';
+  } catch {
+    return false;
+  }
+}
+
+async function findRunningHub(options: Pick<McpOptions, 'port' | 'workspace'>): Promise<HubChoice> {
+  const alive: HubDescriptor[] = [];
+  for (const descriptor of listHubDescriptors()) {
+    if (await isHealthy(descriptor)) alive.push(descriptor);
+  }
+  return chooseHub(alive, options);
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Removes launch URLs and anything that looks like a token (32+ hex digits) before text reaches the agent. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/#token=[A-Za-z0-9_-]+/g, '#token=[ukryto]')
+    .replace(/\b[a-f0-9]{32,}\b/gi, '[ukryto]');
+}
+
+function logTail(file: string): string {
+  try {
+    return redactSecrets(fs.readFileSync(file, 'utf8').trim().split('\n').slice(-6).join('\n'));
+  } catch {
+    return '(brak dziennika)';
+  }
+}
+
+async function startHub(options: McpOptions, timeoutMs = Number(process.env.LEX_HUB_START_TIMEOUT_MS) || 30_000): Promise<HubDescriptor> {
+  // Resolved once, against THIS process's cwd, and handed to the hub as an absolute path.
+  const stateDir = hubStateDir();
+  ensureStateDir(stateDir);
+  const lockFile = path.join(stateDir, 'start.lock');
+  const logFile = path.join(stateDir, 'hub-start.log');
+  const deadline = Date.now() + timeoutMs;
+
+  // Only one MCP thread starts the hub; the others wait for its discovery file.
+  let locked = false;
+  while (!locked) {
+    const existing = await findRunningHub(options);
+    if (existing.kind === 'found') return existing.hub;
+    if (existing.kind === 'mismatch') throw mismatchError(existing);
+    try {
+      fs.writeFileSync(lockFile, String(process.pid), { flag: 'wx', mode: 0o600 });
+      locked = true;
+    } catch {
+      try {
+        if (Date.now() - fs.statSync(lockFile).mtimeMs > timeoutMs) fs.unlinkSync(lockFile);
+      } catch {
+        // The lock vanished between the two calls: retry.
+      }
+      if (Date.now() > deadline) throw new Error(`Inny wątek MCP uruchamia hub od ponad ${Math.round(timeoutMs / 1000)} s; spróbuj ponownie.`);
+      await sleep(200);
+    }
+  }
+
+  try {
+    const recheck = await findRunningHub(options);
+    if (recheck.kind === 'found') return recheck.hub;
+    if (recheck.kind === 'mismatch') throw mismatchError(recheck);
+
+    const serverEntry = fileURLToPath(new URL('../../server.ts', import.meta.url));
+    const args = [
+      '--import', import.meta.resolve('tsx'), serverEntry,
+      '--workspace', options.workspace!, '--port', String(options.port ?? 0),
+    ];
+    if (options.author) args.push('--author', options.author);
+    if (options.noOpen) args.push('--no-open');
+    // The hub's stdout goes to hub-start.log: it must not print the one-time URL there.
+    args.push('--no-print-token');
+    const hubEnv: NodeJS.ProcessEnv = { ...process.env, LEX_HUB_STATE_DIR: stateDir };
+    if (process.env.LEX_UI_DIR?.trim()) hubEnv.LEX_UI_DIR = path.resolve(process.env.LEX_UI_DIR.trim());
+    const logFd = fs.openSync(logFile, 'w', 0o600);
+    const child = spawn(process.execPath, args, {
+      cwd: path.dirname(serverEntry), detached: true, stdio: ['ignore', logFd, logFd], env: hubEnv,
+    });
+    fs.closeSync(logFd);
+    let exitCode: number | null | undefined;
+    child.once('exit', (code) => { exitCode = code; });
+    child.once('error', (error) => { exitCode = -1; fs.appendFileSync(logFile, `${error.message}\n`); });
+    child.unref();
+
+    while (Date.now() < deadline) {
+      const started = (await findRunningHub(options));
+      if (started.kind === 'found') return started.hub;
+      if (exitCode !== undefined) {
+        throw new Error(
+          `Hub nie wystartował (proces zakończył się kodem ${exitCode}). Ostatnie linie dziennika ${logFile}:\n${logTail(logFile)}`
+        );
+      }
+      await sleep(150);
+    }
+    throw new Error(`Hub nie zgłosił się w ${Math.round(timeoutMs / 1000)} s. Ostatnie linie dziennika ${logFile}:\n${logTail(logFile)}`);
+  } finally {
+    try {
+      fs.unlinkSync(lockFile);
+    } catch {
+      // Already removed.
+    }
+  }
+}
+
+function mismatchError(choice: Extract<HubChoice, { kind: 'mismatch' }>): Error {
+  return new Error(
+    `Hub na porcie ${choice.hub.port} pracuje na katalogu „${choice.hub.workspace}”, a podano --workspace „${choice.requested}”. ` +
+    'Użyj tego samego katalogu albo innego portu.'
+  );
+}
+
+/** Returns a healthy hub matching the options, starting one when `--workspace` is given and none runs. */
+export async function resolveHub(options: McpOptions): Promise<HubDescriptor> {
+  const found = await findRunningHub(options);
+  if (found.kind === 'found') {
+    if (options.author && found.hub.author && options.author !== found.hub.author) {
+      console.error(
+        `[lex-docx-mcp] Hub na porcie ${found.hub.port} już działa z autorem „${found.hub.author}”; --author „${options.author}” nie zmienia działającego huba.`
+      );
+    }
+    return found.hub;
+  }
+  if (found.kind === 'mismatch') throw mismatchError(found);
+  if (!options.workspace) {
+    throw new Error(
+      `Nie znaleziono działającego huba LexDocx (sprawdzono pliki hub-<port>.json w ${hubStateDir()}` +
+      `${options.port ? ` dla portu ${options.port}` : ''}). ` +
+      'Podaj --workspace <katalog spraw>, aby hub uruchomił się automatycznie, albo uruchom go ręcznie (npm run dev).'
+    );
+  }
+  return startHub(options);
+}
+
+/** Asks the hub for a fresh one-time browser URL (POST /api/auth/launch). */
+export async function requestLaunchUrl(hub: HubDescriptor): Promise<string> {
+  const response = await fetch(`${hubBaseUrl(hub)}/api/auth/launch`, {
+    method: 'POST',
+    headers: { 'X-LexDocx-Token': hub.token },
+  });
+  const body = (await response.json()) as { url?: string; error?: string };
+  if (!response.ok || !body.url) {
+    throw new Error(body.error || `Hub nie wydał adresu (HTTP ${response.status}).`);
+  }
+  return body.url;
+}

@@ -1,0 +1,1452 @@
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, ArrowLeft, CheckCircle2, Download, Eye, X } from 'lucide-react';
+import type {
+  CompareWorkspaceResult,
+  DocumentModel,
+  CommentThread,
+  DocumentSnapshot,
+  ExportMode,
+  ExportOptions,
+  ExportPdfOptions,
+  ExternalChangeNotice,
+  LegalAuditReport,
+  ParagraphStyle,
+  RedlineFileSummary,
+  RedlinePreviewData,
+  SessionLogEntry,
+  WorkMode,
+  WorkspaceFileSummary,
+} from './core/types';
+import { hubClient, SESSION_LOST_MESSAGE, type HubConnectionState } from './api/hub-client';
+import type { FolioDocumentViewHandle } from './components/FolioDocumentView';
+import type { RedlinePreviewHandle } from './components/RedlinePreviewView';
+
+// R3: the folio window is loaded lazily and the sheet bundle does not carry it. R5: folio is the default window (the hub says so in the boot reply); LEXDOCX_UI=sheet shows the old one.
+/** R3g: input refused in the old document while a switch was in progress (it is in no document). */
+export const SWITCH_DROPPED_MESSAGE = (count: number) =>
+  `Nie przyjęto znaków wpisanych podczas przełączania dokumentu (liczba odrzuconych naciśnięć klawiszy, wpisanych tekstów, wklejeń lub upuszczeń: ${count}). Tych znaków nie ma w żadnym dokumencie; jeśli były potrzebne, otwórz poprzedni dokument i wpisz je ponownie.`;
+
+/** R3h item 2: an action that reads the hub's copy, refused because the window's edits are not in the hub yet. */
+export const FLUSH_REFUSED_MESSAGE = (action: string) =>
+  `${action}: poprawki z okna nie są jeszcze zapisane w Hubie (zapis nie powiódł się albo okno pokazuje konflikt), więc wynik by ich nie zawierał. Poczekaj na „Poprawki zapisane w Hubie” i spróbuj ponownie.`;
+
+/** R3h item 5: input on the connecting screen (before the window listens). */
+export const CONNECTING_DROPPED_MESSAGE = (count: number) =>
+  `Nie przyjęto znaków wpisanych podczas łączenia z Hubem (liczba odrzuconych naciśnięć klawiszy, wpisanych tekstów, wklejeń lub upuszczeń: ${count}). Wpisz je ponownie w dokumencie.`;
+
+/** R3h item 4: the document the window last showed (this tab only); a reload reopens it. */
+const WINDOW_DOC_KEY = 'lexdocx.window.docId';
+const readWindowDoc = () => {
+  try {
+    return window.sessionStorage.getItem(WINDOW_DOC_KEY);
+  } catch {
+    return null;
+  }
+};
+
+/** R3f item B: the folio window could not save its pending edits; the document is not left. */
+export const LEAVE_REFUSED_MESSAGE = 'Nie opuszczono dokumentu: poprawek z okna nie udało się zapisać w Hubie (Hub nie potwierdził zapisu albo okno pokazuje konflikt). Zostajesz w tym dokumencie, żeby poprawki nie zniknęły; pobierz swoją wersję albo spróbuj ponownie.';
+
+const FolioDocumentView = lazy(() => import('./components/FolioDocumentView').then((m) => ({ default: m.FolioDocumentView })));
+const RedlinePreviewView = lazy(() => import('./components/RedlinePreviewView').then((m) => ({ default: m.RedlinePreviewView })));
+import { TopBar } from './components/TopBar';
+import { DocumentSheet } from './components/DocumentSheet';
+import { InspectorPanel } from './components/InspectorPanel';
+import { RedlinePreviewPanel } from './components/RedlinePreviewPanel';
+import { ExportClientModal } from './components/ExportClientModal';
+import { McpConnectModal } from './components/McpConnectModal';
+import { DocumentPickerModal } from './components/DocumentPickerModal';
+import { CompareVersionsModal, type DiskCompareContext, type OpenChangesChoice } from './components/CompareVersionsModal';
+import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
+import { useReviewFlow } from './components/useReviewFlow';
+
+interface NoticeBanner {
+  id: number;
+  kind: 'info' | 'error';
+  message: string;
+}
+
+export default function App() {
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [connectionState, setConnectionState] = useState<HubConnectionState>('reconnecting');
+  const [ui, setUi] = useState<'sheet' | 'folio'>('sheet');
+  const folioRef = useRef<FolioDocumentViewHandle>(null);
+  const redlinePreviewRef = useRef<RedlinePreviewHandle>(null);
+  const redlineSeq = useRef(0);
+  const [redlineFiles, setRedlineFiles] = useState<RedlineFileSummary[]>([]);
+  const [redlinePreview, setRedlinePreview] = useState<RedlinePreviewData | null>(null);
+  const [redlineActiveChangeId, setRedlineActiveChangeId] = useState<string | null>(null);
+  const [isOpeningRedline, setIsOpeningRedline] = useState(false);
+  /** R3g: every committed switch gets a number; only the newest one may change the document shown. */
+  const switchSeq = useRef(0);
+  const [switchDropped, setSwitchDropped] = useState(0);
+  /** R3h item 5: input before the window's choke point listens (connecting screen, editor chunk loading). */
+  const [inputGuarded, setInputGuarded] = useState(false);
+  const [connectingDropped, setConnectingDropped] = useState(0);
+  const shownDocId = useRef<string | null>(null);
+
+  const [workspaceDir, setWorkspaceDir] = useState('');
+  const [defaultAuthor, setDefaultAuthor] = useState('r.pr. Jan Kowalski');
+  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileSummary[]>([]);
+
+  const [model, setModel] = useState<DocumentModel | null>(null);
+  const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(null);
+  const [audit, setAudit] = useState<LegalAuditReport | null>(null);
+  const [logs, setLogs] = useState<SessionLogEntry[]>([]);
+
+  const [isAcceptingAllAi, setIsAcceptingAllAi] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<'changes' | 'audit'>('changes');
+  const [highlightedAnchorId, setHighlightedAnchorId] = useState<string | null>(null);
+  const [activeChangeId, setActiveChangeId] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isAuditing, setIsAuditing] = useState(false);
+
+  const [showExportModal, setShowExportModal] = useState(false);
+  // EKS-08: a snapshot sent after an operation does not carry the lists of what blocks each export. While the export
+  // screen is open, they are asked for each revision; the screen keeps both buttons off until they arrive.
+  useEffect(() => {
+    if (!showExportModal || !model || !snapshot) return;
+    if (snapshot.exportInfoRevision === snapshot.docRevision) return;
+    let current = true;
+    hubClient.getExportInfo(model.docId).then((info) => {
+      if (!current) return;
+      setSnapshot((previous) => (previous && previous.docRevision === info.docRevision ? { ...previous, ...info } : previous));
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [showExportModal, model?.docId, snapshot?.docRevision, snapshot?.exportInfoRevision]);
+  const [showMcpModal, setShowMcpModal] = useState(false);
+  const [showDocPicker, setShowDocPicker] = useState(false);
+  const [showCompareModal, setShowCompareModal] = useState(false);
+  const showCompareModalRef = useRef(false);
+  showCompareModalRef.current = showCompareModal;
+  const [compareLeft, setCompareLeft] = useState('');
+  const [compareRight, setCompareRight] = useState('');
+  const [compareLeftPolicy, setCompareLeftPolicy] = useState<OpenChangesChoice | null>(null);
+  const [compareRightPolicy, setCompareRightPolicy] = useState<OpenChangesChoice | null>(null);
+  const [compareOverwrite, setCompareOverwrite] = useState(false);
+  const [isComparing, setIsComparing] = useState(false);
+  const [compareResult, setCompareResult] = useState<CompareWorkspaceResult | null>(null);
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [diskCompare, setDiskCompare] = useState<(DiskCompareContext & { target: 'oryginał' | 'kopia robocza' }) | null>(null);
+  const compareSeq = useRef(0);
+
+  const [notice, setNotice] = useState<NoticeBanner | null>(null);
+  const [externalChange, setExternalChange] = useState<ExternalChangeNotice | null>(null);
+  const [isReloading, setIsReloading] = useState(false);
+  const [isSavingCopy, setIsSavingCopy] = useState(false);
+  const [busyAlias, setBusyAlias] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const notify = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
+    const id = Date.now();
+    setNotice({ id, kind, message });
+    window.setTimeout(() => {
+      setNotice((prev) => (prev?.id === id ? null : prev));
+    }, 4500);
+  }, []);
+
+  const refreshWorkspaceList = useCallback(async () => {
+    try {
+      const ws = await hubClient.listWorkspaceFiles();
+      setWorkspaceFiles(ws.files);
+      setRedlineFiles(ws.redlineFiles ?? []);
+      setWorkspaceDir(ws.workspaceDir);
+    } catch {
+      // Ignore transient refresh error
+    }
+  }, []);
+
+  // Bootstrap secure Hub session + WebSocket live sync
+  useEffect(() => {
+    let active = true;
+
+    const unsubscribeStatus = hubClient.subscribeStatus((connected) => {
+      if (active) setWsConnected(connected);
+    });
+    const unsubscribeState = hubClient.subscribeState((state) => {
+      if (active) setConnectionState(state);
+    });
+
+    const unsubscribeWs = hubClient.subscribeWs((event) => {
+      if (!active) return;
+      if (event.type === 'doc:state') {
+        const p = event.payload as {
+          model: DocumentModel;
+          snapshot: DocumentSnapshot;
+          audit: LegalAuditReport;
+        };
+        if (p?.model) {
+          setModel(p.model);
+          setSnapshot(p.snapshot);
+          setAudit(p.audit);
+        }
+      } else if (event.type === 'audit:report') {
+        setAudit(event.payload as LegalAuditReport);
+      } else if (event.type === 'session:log') {
+        const entry = event.payload as SessionLogEntry;
+        setLogs((prev) => [entry, ...prev.filter((x) => x.id !== entry.id)]); // R4h: nothing is dropped; the list shows the newest and a control for the older ones
+      } else if (event.type === 'doc:external_change') {
+        const info = event.payload as ExternalChangeNotice | null;
+        if (info?.message) setExternalChange(info);
+      }
+    });
+
+    (async () => {
+      try {
+        const boot = await hubClient.initSession();
+        if (!active) return;
+        setDefaultAuthor(boot.author);
+        setUi(boot.ui === 'folio' ? 'folio' : 'sheet');
+        setWorkspaceDir(boot.workspaceDir);
+
+        const [session, ws] = await Promise.all([
+          hubClient.getActiveSession(readWindowDoc()),
+          hubClient.listWorkspaceFiles(),
+        ]);
+        if (!active) return;
+        setWorkspaceFiles(ws.files);
+        setRedlineFiles(ws.redlineFiles ?? []);
+
+        if (session) {
+          setModel(session.model);
+          setSnapshot(session.snapshot);
+          setAudit(session.audit);
+          setLogs(session.logs ?? []);
+          setExternalChange(session.externalChange ?? null);
+        } else if (ws.files.length > 0) {
+          const opened = await hubClient.openDocument(ws.files[0].relativePath, 'review');
+          if (!active) return;
+          setModel(opened.model);
+          setSnapshot(opened.snapshot);
+          setAudit(opened.audit);
+          setLogs(opened.logs ?? []);
+          setExternalChange(opened.externalChange ?? null);
+        }
+      } catch (err) {
+        if (active) {
+          setLoadError(
+            err instanceof Error ? err.message : 'Nie udało się połączyć z lokalnym Hubem MCP.'
+          );
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      unsubscribeStatus();
+      unsubscribeState();
+      unsubscribeWs();
+    };
+  }, []);
+
+  // BEZ-09: this tab receives events of the document it shows only (the folio window subscribes itself, with flush).
+  const watchedDocId = model?.docId ?? null;
+  useEffect(() => {
+    if (ui === 'sheet') hubClient.watchDocument(watchedDocId);
+  }, [ui, watchedDocId]);
+
+  // Close open modals on Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowExportModal(false);
+        setShowMcpModal(false);
+        setShowDocPicker(false);
+        setShowCompareModal(false);
+        if (diskCompareRef.current) {
+          compareSeq.current += 1;
+          setDiskCompare(null);
+          setCompareLeftPolicy(null);
+          setCompareRightPolicy(null);
+          setCompareOverwrite(false);
+          setCompareResult(null);
+          setCompareError(null);
+          setIsComparing(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  /**
+   * R3f item B / R3g: a committed document switch (another document, an upload, a reset). From the commit until the
+   * end (flush the old document → open the new one → install it) the folio window is frozen: input into the old
+   * document is refused and counted. The old document's pending edits are saved and the hub's answer is awaited; if
+   * that fails the window stays and the reason is shown. Each switch gets a sequence number: the answer of a switch
+   * that a newer one replaced is ignored, so it never replaces the document the lawyer works in.
+   */
+  const switchDocument = async <T,>(open: () => Promise<T>, apply: (out: T) => void) => {
+    const seq = ++switchSeq.current;
+    const view = ui === 'folio' ? folioRef.current : null;
+    view?.freeze();
+    let out: T;
+    try {
+      if (view && !(await view.leave())) {
+        notify(LEAVE_REFUSED_MESSAGE, 'error');
+        throw new Error(LEAVE_REFUSED_MESSAGE);
+      }
+      out = await open();
+    } catch (error) {
+      if (seq === switchSeq.current) view?.unfreeze(true); // the window stays: it reports what it refused
+      throw error;
+    }
+    if (seq !== switchSeq.current) {
+      // Abandoned: a newer switch owns the window. Its late open made another document the hub's active one; the
+      // document the window shows becomes active again (MCP tools and a reload follow the window).
+      if (shownDocId.current) void hubClient.getActiveSession(shownDocId.current).catch(() => undefined);
+      return;
+    }
+    const refused = view?.unfreeze(false) ?? 0;
+    if (refused > 0) setSwitchDropped((count) => count + refused);
+    apply(out);
+  };
+
+  const handleJumpToAnchor = (anchorId: string, changeId?: string, options?: { silent?: boolean }) => {
+    if (ui === 'folio' && model) {
+      // The change card scrolls folio's window to the paragraph by its w14:paraId (UI: panel stays the place of decisions).
+      void hubClient.paraIdMap(model.docId).then(({ paraIds }) => {
+        const paraId = paraIds[anchorId];
+        if (!paraId) {
+          if (!options?.silent) {
+            notify(`Nie udało się przewinąć okna do akapitu ${anchorId} (brak identyfikatora akapitu w kopii roboczej).`, 'error');
+          }
+          return;
+        }
+        if (!folioRef.current?.scrollToParaId(paraId)) {
+          if (options?.silent) {
+            window.setTimeout(() => {
+              folioRef.current?.scrollToParaId(paraId);
+            }, 150);
+          } else {
+            notify(`Nie udało się przewinąć okna do akapitu ${anchorId} (brak identyfikatora akapitu w kopii roboczej).`, 'error');
+          }
+        }
+      }).catch((err: unknown) => {
+        if (!options?.silent) {
+          notify(err instanceof Error ? err.message : 'Nie udało się przewinąć okna.', 'error');
+        }
+      });
+      if (changeId) setActiveChangeId(changeId);
+      return;
+    }
+    setHighlightedAnchorId(null);
+    window.requestAnimationFrame(() => {
+      setHighlightedAnchorId(anchorId);
+    });
+    if (changeId) {
+      setActiveChangeId(changeId);
+    }
+  };
+
+  const handleChangeMode = async (nextMode: WorkMode) => {
+    if (!model || model.mode === nextMode) return;
+    try {
+      if (!(await flushWindow())) {
+        notify(FLUSH_REFUSED_MESSAGE('Nie zmieniono trybu pracy'), 'error');
+        return;
+      }
+      await hubClient.setWorkMode(model.docId, nextMode);
+      notify(
+        nextMode === 'review'
+          ? 'Przełączono na tryb Recenzja umowy (Track Changes).'
+          : 'Przełączono na tryb Własny projekt.'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Błąd zmiany trybu.', 'error');
+    }
+  };
+
+  /** R3h item 2: an action that reads the hub's copy first saves the window's edits and waits for the hub. */
+  const flushWindow = async () => ui !== 'folio' || !folioRef.current || folioRef.current.leave();
+
+  // R3h item 4: the document the window shows is remembered for this tab (a reload reopens it).
+  const currentDocId = model?.docId ?? null;
+  useEffect(() => {
+    shownDocId.current = currentDocId;
+    if (!currentDocId) return;
+    try {
+      window.sessionStorage.setItem(WINDOW_DOC_KEY, currentDocId);
+    } catch {
+      // storage unavailable: a reload opens the hub's active document
+    }
+  }, [currentDocId]);
+
+  // R3h item 5: until the window's own choke point listens, the lawyer's input is counted here.
+  useEffect(() => {
+    if (inputGuarded && ui === 'folio') return;
+    if (!loading && ui !== 'folio') return;
+    let count = 0;
+    let keyCounted = false;
+    const onInput = (event: Event) => {
+      if (!event.isTrusted) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest?.('input, textarea, [contenteditable="true"]')) return;
+      const key = event instanceof KeyboardEvent ? event.key : '';
+      if (event.type === 'keyup') { keyCounted = false; return; }
+      let edit = false;
+      if (event.type === 'keydown') {
+        const copy = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey);
+        edit = !copy && !(event as KeyboardEvent).isComposing && (key.length === 1 || key === 'Enter' || key === 'Backspace' || key === 'Delete' || key === 'Tab');
+        keyCounted = edit;
+      } else if (event.type === 'beforeinput') {
+        edit = !keyCounted && !(event as InputEvent).isComposing;
+      } else if (event.type === 'compositionend') {
+        edit = !!(event as CompositionEvent).data;
+      } else {
+        edit = true; // paste, drop
+      }
+      if (edit) count += 1;
+    };
+    const types = ['keydown', 'keyup', 'beforeinput', 'compositionend', 'paste', 'drop'] as const;
+    for (const type of types) document.addEventListener(type, onInput, true);
+    return () => {
+      for (const type of types) document.removeEventListener(type, onInput, true);
+      if (count > 0) setConnectingDropped((previous) => previous + count);
+    };
+  }, [loading, ui, inputGuarded]);
+
+  const handleSaveWorkingCopy = async () => {
+    if (!model) return;
+    setIsSaving(true);
+    try {
+      if (!(await flushWindow())) {
+        notify(FLUSH_REFUSED_MESSAGE('Nie zapisano kopii'), 'error');
+        return;
+      }
+      const { result } = await hubClient.callMcpTool<{ workingFileName?: string; status?: string; reason?: string }>(
+        'save_working_copy',
+        { docId: model.docId }
+      );
+      if (result.status === 'rejected') {
+        notify(result.reason || 'Nie udało się zapisać kopii roboczej.', 'error');
+        return;
+      }
+      notify(`Zapisano kopię roboczą: ${result.workingFileName}`);
+      await refreshWorkspaceList();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się zapisać kopii roboczej.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleManualEdit = async (anchorId: string, newText: string) => {
+    if (!model) return false;
+    const out = await hubClient.applyManualEdit(model.docId, anchorId, newText);
+    setModel(out.model);
+    setSnapshot(out.snapshot);
+    setAudit(out.audit);
+    if (out.result.status === 'rejected') {
+      notify(out.result.reason || 'Nie udało się zapisać edycji ręcznej.', 'error');
+      return false;
+    }
+    notify(`Zapisano edycję ręczną w ${anchorId} i zaktualizowano kopię roboczą.`);
+    return true;
+  };
+
+  const handleInsertClause = async (
+    afterAnchorId: string,
+    text: string,
+    style: ParagraphStyle
+  ) => {
+    if (!model) return;
+    const { result } = await hubClient.applyLawyerProposal<{ status: string; reason?: string; anchorId?: string }>(
+      model.docId,
+      'propose_insert_paragraph',
+      {
+        afterAnchorId,
+        text,
+        style,
+        reason: 'Klauzula dodana bezpośrednio przez prawnika w edytorze.',
+      }
+    );
+    if (result.status === 'rejected') {
+      notify(result.reason || 'Nie udało się wstawić klauzuli.', 'error');
+    } else if (result.anchorId) {
+      handleJumpToAnchor(result.anchorId);
+      notify(`Dodano nową klauzulę (${result.anchorId}).`);
+    }
+  };
+
+  const handleAddComment = async (anchorId: string, quote: string, body: string) => {
+    if (!model) return;
+    const { result } = await hubClient.applyLawyerProposal<{ status: string; reason?: string }>(
+      model.docId,
+      'propose_comment',
+      {
+        anchorId,
+        quote,
+        body,
+        category: 'drafting',
+      }
+    );
+    if (result.status === 'rejected') {
+      notify(result.reason || 'Nie udało się dodać komentarza.', 'error');
+    } else {
+      notify(`Dodano komentarz w ${anchorId}.`);
+    }
+  };
+
+  const handleReplyComment = async (commentId: string, body: string) => {
+    if (!model) return;
+    const { result } = await hubClient.applyLawyerProposal<{ status: string; reason?: string }>(
+      model.docId,
+      'propose_comment',
+      {
+        anchorId: '',
+        quote: '',
+        body,
+        replyToCommentId: commentId,
+      }
+    );
+    if (result.status === 'rejected') {
+      notify(result.reason || 'Nie udało się dodać odpowiedzi.', 'error');
+    } else {
+      notify('Dodano odpowiedź w wątku komentarza.');
+    }
+  };
+
+  const handleResolveComment = async (commentId: string, resolved: boolean) => {
+    if (!model) return;
+    const out = await hubClient.resolveComment(model.docId, commentId, resolved);
+    setModel(out.model);
+    setSnapshot(out.snapshot);
+    setAudit(out.audit);
+  };
+
+  // R4g D9: the whole thread of the assistant goes after the lawyer confirms the numbers the hub counted in the file.
+  // R4h: the window saves first (the hub reads and reopens its own copy), and the numbers come from the hub, not from the panel.
+  const handleDeleteAssistantThread = async (comment: CommentThread) => {
+    if (!model) return;
+    if (!(await flushWindow())) {
+      notify(FLUSH_REFUSED_MESSAGE('Nie usunięto wątku'), 'error');
+      return;
+    }
+    const key = comment.stableId ?? comment.id;
+    try {
+      let numbers = '';
+      try {
+        await hubClient.deleteAssistantCommentThread(model.docId, key, false);
+      } catch (err) {
+        numbers = err instanceof Error ? err.message : '';
+      }
+      if (!/Potwierdź usunięcie/.test(numbers)) throw new Error(numbers || 'Nie udało się usunąć wątku komentarzy.');
+      if (!window.confirm(`${numbers.replace(' Potwierdź usunięcie.', '')}. Usunąć cały wątek? Tej operacji nie można cofnąć.`)) return;
+      const out = await hubClient.deleteAssistantCommentThread(model.docId, key, true);
+      setModel(out.model);
+      setSnapshot(out.snapshot);
+      setAudit(out.audit);
+      setLogs(out.logs ?? []);
+      notify('Usunięto wątek komentarzy Asystenta.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się usunąć wątku komentarzy.', 'error');
+    }
+  };
+
+  // R4g B5: a comment of the lawyer marked internal stays out of the exports for the other side.
+  const handleSetCommentInternal = async (commentId: string, internal: boolean) => {
+    if (!model) return;
+    if (!(await flushWindow())) {
+      notify(FLUSH_REFUSED_MESSAGE('Nie oznaczono komentarza'), 'error');
+      return;
+    }
+    try {
+      const out = await hubClient.setCommentInternal(model.docId, commentId, internal);
+      setModel(out.model);
+      setSnapshot(out.snapshot);
+      setAudit(out.audit);
+      setLogs(out.logs ?? []);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się oznaczyć komentarza.', 'error');
+    }
+  };
+
+  // R-WC5 (G4): lawyer explicitly confirms (or revokes) an author alias as their own for this document.
+  const handleSetAuthorAlias = async (alias: string, treatAsOwn: boolean) => {
+    if (!model) return;
+    setBusyAlias(alias);
+    try {
+      if (!(await flushWindow())) {
+        notify(FLUSH_REFUSED_MESSAGE('Nie zapisano decyzji o aliasie autora'), 'error');
+        return;
+      }
+      const out = await hubClient.setAuthorAlias(model.docId, alias, treatAsOwn);
+      setModel(out.model);
+      setSnapshot(out.snapshot);
+      setAudit(out.audit);
+      setLogs(out.logs ?? []);
+      notify(
+        treatAsOwn
+          ? `Potwierdzono alias „${alias}” jako własnego autora („${defaultAuthor}”) w tym dokumencie.`
+          : `Cofnięto potwierdzenie aliasu „${alias}” jako własnego autora w tym dokumencie.`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się zapisać decyzji o aliasie autora.', 'error');
+      throw err;
+    } finally {
+      setBusyAlias(null);
+    }
+  };
+
+  const handleAcceptChange = async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
+    if (!model) return;
+    const beforeVisible = reviewFlow.beginChangeDecision(changeId);
+    try {
+      const out = await hubClient.resolveChange(model.docId, changeId, 'accept');
+      setModel(out.model);
+      setSnapshot(out.snapshot);
+      setAudit(out.audit);
+      reviewFlow.afterChangeDecision(changeId, out.result.status, beforeVisible, out.snapshot.trackedChanges, options);
+      notify(
+        out.result.status === 'applied'
+          ? 'Przyjęto zmianę. Decyzja została zapisana w historii dokumentu.'
+          : out.decisionMessage,
+        out.result.status === 'applied' ? 'info' : 'error',
+      );
+    } catch (err) {
+      reviewFlow.cancelPendingDecision();
+      throw err;
+    }
+  };
+
+  const handleRejectChange = async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
+    if (!model) return;
+    const beforeVisible = reviewFlow.beginChangeDecision(changeId);
+    try {
+      const out = await hubClient.resolveChange(model.docId, changeId, 'reject');
+      setModel(out.model);
+      setSnapshot(out.snapshot);
+      setAudit(out.audit);
+      reviewFlow.afterChangeDecision(changeId, out.result.status, beforeVisible, out.snapshot.trackedChanges, options);
+      notify(
+        out.result.status === 'applied'
+          ? 'Odrzucono zmianę. Decyzja została zapisana w historii dokumentu.'
+          : out.decisionMessage,
+        out.result.status === 'applied' ? 'info' : 'error',
+      );
+    } catch (err) {
+      reviewFlow.cancelPendingDecision();
+      throw err;
+    }
+  };
+
+  const reviewFlow = useReviewFlow({
+    docId: model?.docId ?? null,
+    trackedChanges: snapshot?.trackedChanges ?? [],
+    activeChangeId,
+    setActiveChangeId,
+    sidebarOpen,
+    inspectorTab,
+    otherModalOpen: showExportModal || showCompareModal || showMcpModal || showDocPicker || redlinePreview !== null,
+    isAcceptingAllAi,
+    onJumpToAnchor: handleJumpToAnchor,
+    onAcceptChange: handleAcceptChange,
+    onRejectChange: handleRejectChange,
+    onNotify: notify,
+  });
+
+  const handleAcceptAllByAuthor = async (author: string) => {
+    if (!model) return;
+    const out = await hubClient.acceptAllChanges(model.docId, author);
+    setModel(out.model);
+    setSnapshot(out.snapshot);
+    setAudit(out.audit);
+    setActiveChangeId(null);
+    notify(
+      out.decisionMessage,
+      out.unresolved.length > 0 || (out.listedCount > 0 && out.acceptedCount === 0) ? 'error' : 'info',
+    );
+  };
+
+  const handleRejectAllByAuthor = async (author: string) => {
+    if (!model) return;
+    const out = await hubClient.rejectAllChanges(model.docId, author);
+    setModel(out.model);
+    setSnapshot(out.snapshot);
+    setAudit(out.audit);
+    setActiveChangeId(null);
+    notify(
+      out.decisionMessage,
+      out.unresolved.length > 0 || (out.listedCount > 0 && out.rejectedCount === 0) ? 'error' : 'info',
+    );
+  };
+
+  const handleAcceptAllAi = async (changeIds: string[]) => {
+    if (isAcceptingAllAi) return;
+    setIsAcceptingAllAi(true);
+    try {
+      for (const changeId of changeIds) {
+        await handleAcceptChange(changeId, { skipAutoAdvance: true });
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się przyjąć zmian Asystenta.', 'error');
+    } finally {
+      setIsAcceptingAllAi(false);
+    }
+  };
+
+  const handleRunAudit = async (options?: { includeOrphanSpaces?: boolean }) => {
+    if (!model) return;
+    setIsAuditing(true);
+    try {
+      const { result } = await hubClient.callMcpTool<LegalAuditReport>('run_legal_audit', {
+        docId: model.docId,
+        checks: ['definitions', 'cross_refs', 'citations', 'pre_send'],
+        ...(options?.includeOrphanSpaces ? { includeOrphanSpaces: true } : {}),
+      });
+      setAudit(result);
+      notify(
+        `Audyt zakończony: ${result.summary.total} uwag (definicje: ${result.summary.definitions}, odesłania: ${result.summary.crossRefs}, cytowania: ${result.summary.citations}, przed wysłaniem: ${result.summary.preSend ?? 0}).`
+      );
+    } finally {
+      setIsAuditing(false);
+    }
+  };
+
+  const handleApplyTypography = async (
+    scope: 'new_changes_only' | 'full_clean_no_track_changes'
+  ) => {
+    if (!model) return;
+    const { result } = await hubClient.callMcpTool<{
+      status: string;
+      reason?: string;
+      updatedSegments?: number;
+    }>('apply_typography', { docId: model.docId, scope });
+
+    if (result.status === 'rejected') {
+      notify(result.reason || 'Zablokowano operację typografii.', 'error');
+    } else {
+      notify(`Zastosowano polską typografię (zaktualizowano segmentów: ${result.updatedSegments ?? 0}).`);
+    }
+  };
+
+  const handleExecuteMcpTool = async (tool: string, args: Record<string, unknown>) => {
+    const { result } = await hubClient.callMcpTool(tool, args);
+    const resObj = result as { status?: string; reason?: string; anchorId?: string } | null;
+    if (resObj?.status === 'rejected') {
+      notify(resObj.reason || `Narzędzie ${tool} odrzuciło operację.`, 'error');
+    } else if (resObj?.anchorId) {
+      handleJumpToAnchor(resObj.anchorId);
+      notify(`MCP ${tool} zastosowano w ${resObj.anchorId}.`);
+    }
+    return result;
+  };
+
+  const handleReloadFromDisk = async (confirm = false) => {
+    if (!model || isReloading) return;
+    setIsReloading(true);
+    try {
+      const reloaded = await hubClient.reloadDocument(model.docId, confirm);
+      setExternalChange(null);
+      setShowExportModal(false);
+      setModel(reloaded.model);
+      setSnapshot(reloaded.snapshot);
+      setAudit(reloaded.audit);
+      setLogs(reloaded.logs ?? []);
+      setActiveChangeId(null);
+      setReloadNonce((n) => n + 1);
+      notify(`Przeładowano z dysku: ${reloaded.reloadedFrom ?? reloaded.model.fileName}`);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (!confirm && code === 'reload_confirmation_required') {
+        const msg = err instanceof Error ? err.message : 'Sesja ma niezapisane zmiany Asystenta.';
+        if (window.confirm(`${msg}\n\nPrzeładować z dysku i odrzucić te zmiany?`)) {
+          setIsReloading(false);
+          await handleReloadFromDisk(true);
+          return;
+        }
+        return;
+      }
+      notify(err instanceof Error ? err.message : 'Nie udało się przeładować pliku z dysku.', 'error');
+    } finally {
+      setIsReloading(false);
+    }
+  };
+
+  const handleExportForClient = async (mode: ExportMode, lawyerAuthor: string, options?: ExportOptions) => {
+    if (!model) throw new Error('Brak aktywnego dokumentu.');
+    if (!(await flushWindow())) throw new Error(FLUSH_REFUSED_MESSAGE('Nie wyeksportowano dokumentu'));
+    return hubClient.exportForClient(model.docId, mode, lawyerAuthor, options);
+  };
+
+  const handleExportPdf = async (lawyerAuthor: string, options?: ExportPdfOptions) => {
+    if (!model) throw new Error('Brak aktywnego dokumentu.');
+    if (!(await flushWindow())) throw new Error(FLUSH_REFUSED_MESSAGE('Nie zapisano pliku PDF'));
+    return hubClient.exportPdf(model.docId, lawyerAuthor, options);
+  };
+
+  const diskCompareRef = useRef(diskCompare);
+  diskCompareRef.current = diskCompare;
+
+  const captureWindowBytes = async (): Promise<Uint8Array | undefined> => {
+    if (ui !== 'folio' || !folioRef.current) return undefined;
+    try {
+      const bytes = await folioRef.current.exportCurrentBytes();
+      if (bytes && bytes.byteLength > 0) return bytes;
+    } catch {
+      // fall through to explicit warning below
+    }
+    notify('Uwaga: nie udało się odczytać bieżącej treści okna edytora — użyto ostatniego stanu zapisanego w Hubie.', 'error');
+    return undefined;
+  };
+
+  const handleSaveSessionAsCopy = async () => {
+    if (!model || isSavingCopy) return;
+    setIsSavingCopy(true);
+    try {
+      const windowBytes = await captureWindowBytes();
+      const saved = await hubClient.saveSessionAsCopy(model.docId, windowBytes);
+      if (saved.logs) setLogs(saved.logs);
+      setExternalChange(null);
+      notify(`Zapisano kopię sesji: ${saved.fileName}. Aby dalej zapisywać ten dokument, przeładuj z dysku lub otwórz zapisaną kopię.`);
+      await refreshWorkspaceList();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się zapisać kopii sesji.', 'error');
+    } finally {
+      setIsSavingCopy(false);
+    }
+  };
+
+  const handleOpenCompareModal = async () => {
+    if (diskCompare) {
+      compareSeq.current += 1;
+      setDiskCompare(null);
+      resetCompareOutcome();
+      setIsComparing(false);
+    }
+    setShowCompareModal(true);
+    try {
+      const ws = await hubClient.listWorkspaceFiles();
+      setWorkspaceFiles(ws.files);
+      setWorkspaceDir(ws.workspaceDir);
+      if (!isComparing) {
+        const paths = new Set(ws.files.map((f) => f.relativePath));
+        const leftValid = compareLeft && paths.has(compareLeft);
+        const rightValid = compareRight && paths.has(compareRight);
+        if (!leftValid || !rightValid) {
+          setCompareLeft(ws.files[0]?.relativePath ?? '');
+          setCompareRight(ws.files[1]?.relativePath ?? '');
+          resetCompareOutcome();
+        }
+      }
+    } catch {
+      // Keep current workspace list if refresh transiently fails.
+    }
+  };
+
+  const resetCompareOutcome = () => {
+    setCompareLeftPolicy(null);
+    setCompareRightPolicy(null);
+    setCompareOverwrite(false);
+    setCompareResult(null);
+    setCompareError(null);
+  };
+
+  const executeDiskCompare = async (
+    docId: string,
+    target: 'oryginał' | 'kopia robocza',
+    options: {
+      openChanges?: { left?: OpenChangesChoice; right?: OpenChangesChoice };
+      overwrite?: boolean;
+    } = {},
+  ) => {
+    const seq = ++compareSeq.current;
+    setIsComparing(true);
+    setCompareError(null);
+    try {
+      const windowBytes = await captureWindowBytes();
+      const res = await hubClient.compareSessionWithDisk(docId, {
+        target,
+        ...(options.openChanges ? { openChanges: options.openChanges } : {}),
+        ...(options.overwrite ? { overwrite: true } : {}),
+        ...(windowBytes ? { windowBytes } : {}),
+      });
+      if (seq !== compareSeq.current) return;
+      setCompareResult(res);
+      if (res.ok) {
+        setCompareOverwrite(false);
+        void refreshWorkspaceList();
+        if (!showCompareModalRef.current) {
+          notify(`Porównanie z dyskiem zakończone: zapisano ${res.outputFileName}.`);
+        }
+      } else if (!showCompareModalRef.current) {
+        notify(res.reason, 'error');
+      }
+    } catch (err) {
+      if (seq !== compareSeq.current) return;
+      const msg = err instanceof Error ? err.message : 'Nie udało się porównać sesji z wersją na dysku.';
+      setCompareError(msg);
+      if (!showCompareModalRef.current) {
+        notify(msg, 'error');
+      }
+    } finally {
+      if (seq === compareSeq.current) setIsComparing(false);
+    }
+  };
+
+  const handleCompareWithDisk = async () => {
+    if (!model || !externalChange || isComparing) return;
+    const target = externalChange.role;
+    const expectedOutputName = `${model.fileName.replace(/\.docx$/i, '')}.redline.docx`;
+    setDiskCompare({
+      target,
+      sessionLabel: `${model.fileName} (sesja w LexDocx, rev. ${model.docRevision})`,
+      diskLabel: `${externalChange.fileName} (wersja na dysku — ${target})`,
+      expectedOutputName,
+    });
+    resetCompareOutcome();
+    setShowCompareModal(true);
+    await executeDiskCompare(model.docId, target);
+  };
+
+  const handleRunCompare = async () => {
+    if (isComparing) return;
+    const openChanges =
+      compareLeftPolicy || compareRightPolicy
+        ? {
+            ...(compareLeftPolicy ? { left: compareLeftPolicy } : {}),
+            ...(compareRightPolicy ? { right: compareRightPolicy } : {}),
+          }
+        : undefined;
+    if (diskCompare && model) {
+      await executeDiskCompare(model.docId, diskCompare.target, {
+        openChanges,
+        overwrite: compareOverwrite,
+      });
+      return;
+    }
+    const seq = ++compareSeq.current;
+    setIsComparing(true);
+    setCompareError(null);
+    try {
+      const res = await hubClient.compareWorkspaceDocuments({
+        left: compareLeft,
+        right: compareRight,
+        ...(openChanges ? { openChanges } : {}),
+        ...(compareOverwrite ? { overwrite: true } : {}),
+      });
+      if (seq !== compareSeq.current) return;
+      setCompareResult(res);
+      if (res.ok) {
+        setCompareOverwrite(false);
+        void refreshWorkspaceList();
+        if (!showCompareModalRef.current) {
+          notify(`Porównanie zakończone: zapisano ${res.outputFileName}.`);
+        }
+      } else if (!showCompareModalRef.current) {
+        notify(res.reason, 'error');
+      }
+    } catch (err) {
+      if (seq !== compareSeq.current) return;
+      const msg = err instanceof Error ? err.message : 'Nie udało się porównać wersji dokumentów.';
+      setCompareError(msg);
+      if (!showCompareModalRef.current) {
+        notify(msg, 'error');
+      }
+    } finally {
+      if (seq === compareSeq.current) setIsComparing(false);
+    }
+  };
+
+  /**
+   * R6: opens a `.redline.docx` file in read-only preview without creating `.asystent.*` or a session.
+   * When leaving the live Folio editor, flushes pending edits first via `leave()` so no typing is lost.
+   */
+  const handleOpenRedlinePreview = async (relativePath: string) => {
+    const seq = ++redlineSeq.current;
+    const leavingEditor = !redlinePreview && ui === 'folio' ? folioRef.current : null;
+    setIsOpeningRedline(true);
+    leavingEditor?.freeze();
+    try {
+      if (leavingEditor && !(await leavingEditor.leave())) {
+        notify(LEAVE_REFUSED_MESSAGE, 'error');
+        throw new Error(LEAVE_REFUSED_MESSAGE);
+      }
+      const preview = await hubClient.getRedlinePreview(relativePath);
+      if (seq !== redlineSeq.current) {
+        // Superseded by a newer preview open, exit, or document switch — do NOT unfreeze the editor here;
+        // the newer operation owns the freeze lifecycle (same invariant as switchDocument).
+        return;
+      }
+      const refused = leavingEditor?.unfreeze(false) ?? 0;
+      if (refused > 0) setSwitchDropped((count) => count + refused);
+      setRedlinePreview(preview);
+      setRedlineActiveChangeId(preview.trackedChanges[0]?.changeId ?? null);
+      setShowCompareModal(false);
+      setShowDocPicker(false);
+      if (diskCompareRef.current) {
+        compareSeq.current += 1;
+        setDiskCompare(null);
+        resetCompareOutcome();
+        setIsComparing(false);
+      }
+      notify(`Podgląd porównania (tylko do odczytu): ${preview.fileName}`);
+    } catch (err) {
+      if (seq === redlineSeq.current) leavingEditor?.unfreeze(true);
+      const msg = err instanceof Error ? err.message : 'Nie udało się otworzyć podglądu porównania.';
+      if (msg !== LEAVE_REFUSED_MESSAGE) notify(msg, 'error');
+      throw err;
+    } finally {
+      if (seq === redlineSeq.current) setIsOpeningRedline(false);
+    }
+  };
+
+  const handleExitRedlinePreview = () => {
+    redlineSeq.current += 1;
+    setIsOpeningRedline(false);
+    setRedlinePreview(null);
+    setRedlineActiveChangeId(null);
+    setReloadNonce((n) => n + 1);
+  };
+
+  const handleJumpToRedlineAnchor = (anchorId: string, changeId?: string) => {
+    if (changeId) setRedlineActiveChangeId(changeId);
+    const paraId = redlinePreview?.paraIds[anchorId];
+    if (!paraId) {
+      notify(`Nie udało się przewinąć podglądu do akapitu ${anchorId}.`, 'error');
+      return;
+    }
+    if (!redlinePreviewRef.current?.scrollToParaId(paraId)) {
+      window.setTimeout(() => {
+        redlinePreviewRef.current?.scrollToParaId(paraId);
+      }, 150);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-chrome text-ui text-muted">
+        Łączenie z lokalnym Hubem LexDocx MCP…
+      </div>
+    );
+  }
+
+  if (loadError || !model || !snapshot) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-chrome p-6">
+        <div className="max-w-md w-full bg-card border border-rule rounded-card shadow-dialog p-6 space-y-3">
+          <h1 className="text-dialog-title font-medium text-heading">Nie można uruchomić sesji</h1>
+          <p className="text-ui text-muted">
+            {loadError || 'Brak otwartego dokumentu w katalogu roboczym.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-3 py-2 text-ui font-medium action-primary"
+          >
+            Odśwież sesję
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-screen flex flex-col overflow-hidden bg-chrome">
+      <TopBar
+        fileName={redlinePreview ? redlinePreview.fileName : model.fileName}
+        mode={model.mode}
+        wsConnected={wsConnected}
+        isSaving={isSaving}
+        isComparing={isComparing}
+        isRedlinePreview={redlinePreview !== null}
+        sidebarOpen={sidebarOpen}
+        onOpenDocPicker={async () => {
+          await refreshWorkspaceList();
+          setShowDocPicker(true);
+        }}
+        onChangeMode={handleChangeMode}
+        onOpenMcpModal={() => setShowMcpModal(true)}
+        onOpenCompareModal={() => {
+          void handleOpenCompareModal();
+        }}
+        onSaveWorkingCopy={handleSaveWorkingCopy}
+        onOpenExportModal={() => setShowExportModal(true)}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+      />
+
+      {redlinePreview && (
+        <div
+          role="region"
+          aria-label="Podgląd porównania tylko do odczytu"
+          data-testid="redline-preview-banner"
+          className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center justify-between gap-3 border-b bg-check-soft text-check border-check-strong"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Eye className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0">
+              {`Podgląd porównania (tylko do odczytu): ${redlinePreview.fileName} — plik nie jest edytowany ani nie tworzy kopii roboczej.`}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={redlinePreview.downloadUrl}
+              download={redlinePreview.fileName}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium action-secondary"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Pobierz</span>
+            </a>
+            <button
+              type="button"
+              data-testid="exit-redline-preview-btn"
+              onClick={handleExitRedlinePreview}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium action-primary"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Wróć do dokumentu roboczego</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {connectionState !== 'connected' && (
+        <div role="status" data-testid="hub-connection" className="shrink-0 px-4 lg:px-6 py-2 text-label border-b border-danger-strong bg-danger-soft text-danger">
+          {connectionState === 'session-lost'
+            ? SESSION_LOST_MESSAGE
+            : 'Brak połączenia z Hubem LexDocx; ponawiam połączenie i uwierzytelnienie. Zmiany z okna zapiszą się po odzyskaniu połączenia.'}
+        </div>
+      )}
+
+      {connectingDropped > 0 && (
+        <div role="alert" data-testid="connecting-dropped-input" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-3 border-b bg-danger-soft text-danger border-danger-strong">
+          <span className="min-w-0">{CONNECTING_DROPPED_MESSAGE(connectingDropped)}</span>
+          <button type="button" className="underline" onClick={() => setConnectingDropped(0)}>Rozumiem</button>
+        </div>
+      )}
+
+      {switchDropped > 0 && (
+        <div role="alert" data-testid="switch-dropped-input" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-3 border-b bg-danger-soft text-danger border-danger-strong">
+          <span className="min-w-0">{SWITCH_DROPPED_MESSAGE(switchDropped)}</span>
+          <button type="button" className="underline" onClick={() => setSwitchDropped(0)}>Rozumiem</button>
+        </div>
+      )}
+
+      {/* R4g D10: a package with unusual namespace prefixes is announced at opening, with the sentence the export refuses with */}
+      {!redlinePreview && snapshot?.namespaceWarning && (
+        <div role="alert" data-testid="namespace-warning" className="shrink-0 px-4 lg:px-6 py-2 text-label border-b bg-danger-soft text-danger border-danger-strong">
+          {snapshot.namespaceWarning}
+        </div>
+      )}
+
+      {/* R-WC2: X.asystent.docx differed from sidecar workingSha256 on load; metadata was re-paired by content fingerprint */}
+      {!redlinePreview && snapshot?.externalWorkingCopyWarning && (
+        <div
+          role="alert"
+          data-testid="external-working-copy-warning"
+          className={`shrink-0 px-4 lg:px-6 py-2 text-label border-b ${
+            snapshot.externalWorkingCopyWarning.flaggedChangeIds.length > 0
+              ? 'bg-danger-soft text-danger border-danger-strong'
+              : 'bg-check-soft text-check border-check-strong'
+          }`}
+        >
+          {snapshot.externalWorkingCopyWarning.message}
+        </div>
+      )}
+
+      {/* R-WC5 (G4): suspected default editor aliases (e.g. WordCraft User) or variants of lawyer's name */}
+      {!redlinePreview && snapshot?.authorAliasWarnings && snapshot.authorAliasWarnings.length > 0 && (
+        <div
+          role="region"
+          aria-label="Ostrzeżenie o aliasach autora"
+          data-testid="author-alias-warning"
+          className="shrink-0 px-4 lg:px-6 py-2 text-label border-b bg-check-soft text-check border-check-strong space-y-1.5"
+        >
+          {snapshot.authorAliasWarnings.map((warning) => (
+            <div key={warning.alias} className="flex flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 flex-1">{warning.message}</span>
+              <button
+                type="button"
+                data-testid="confirm-author-alias-btn"
+                data-alias={warning.alias}
+                disabled={busyAlias !== null}
+                onClick={() => void handleSetAuthorAlias(warning.alias, true).catch(() => undefined)}
+                className="underline font-medium shrink-0 disabled:opacity-50"
+              >
+                {busyAlias === warning.alias
+                  ? 'Zapisywanie…'
+                  : `Traktuj „${warning.alias}” jako własnego autora`}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* R-WC1 / R-WC3: external disk change to X.docx or X.asystent.docx with reload, compare-disk and save-copy */}
+      {!redlinePreview && externalChange && (
+        <div role="alert" data-testid="external-change-banner" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-3 border-b bg-danger-soft text-danger border-danger-strong">
+          <span className="min-w-0 flex-1">{externalChange.message}</span>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              disabled={isReloading || isSavingCopy}
+              onClick={() => void handleReloadFromDisk(false)}
+              className="underline font-medium shrink-0 disabled:opacity-50"
+            >
+              {isReloading ? 'Przeładowywanie…' : 'Przeładuj z dysku'}
+            </button>
+            {externalChange.change !== 'removed' && (
+              <button
+                type="button"
+                disabled={isReloading || isComparing || isSavingCopy}
+                onClick={() => void handleCompareWithDisk()}
+                className="underline font-medium shrink-0 disabled:opacity-50"
+              >
+                {isComparing && diskCompare ? 'Porównywanie…' : 'Porównaj z wersją na dysku (redline)'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isReloading || isSavingCopy}
+              onClick={() => void handleSaveSessionAsCopy()}
+              className="underline font-medium shrink-0 disabled:opacity-50"
+            >
+              {isSavingCopy ? 'Zapisywanie kopii…' : 'Zignoruj i zapisz jako kopię'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Non-intrusive inline feedback banner when an action completes or is rejected */}
+      {notice && (
+        <div
+          role="status"
+          className={`shrink-0 px-4 lg:px-6 py-2 text-label flex items-center justify-between gap-3 border-b ${
+            notice.kind === 'error'
+              ? 'bg-danger-soft text-danger border-danger-strong'
+              : 'bg-confirm-soft text-confirm border-confirm-strong'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {notice.kind === 'error' ? (
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 text-danger" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-confirm" aria-hidden="true" />
+            )}
+            <span className="truncate">{notice.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Zamknij komunikat"
+            className="p-1 rounded-ui hover:bg-selected shrink-0 transition-colors"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Split Workbench: A4 Document Canvas + Collapsible Right Inspector */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {redlinePreview ? (
+          <Suspense fallback={<div className="flex-1 p-6 text-label text-muted">Wczytywanie podglądu porównania…</div>}>
+            <RedlinePreviewView
+              key={redlinePreview.bytesUrl}
+              ref={redlinePreviewRef}
+              fileName={redlinePreview.fileName}
+              bytesUrl={redlinePreview.bytesUrl}
+              onNotice={notify}
+            />
+          </Suspense>
+        ) : ui === 'folio' ? (
+          <Suspense fallback={<div className="flex-1 p-6 text-label">Wczytywanie edytora…</div>}>
+            <FolioDocumentView key={`${model.docId}:${reloadNonce}`} ref={folioRef} docId={model.docId} mode={model.mode} lawyerAuthor={defaultAuthor} onNotice={notify} onInputGuard={() => setInputGuarded(true)} />
+          </Suspense>
+        ) : (
+        <DocumentSheet
+          model={model}
+          lawyerAuthor={defaultAuthor}
+          highlightedAnchorId={highlightedAnchorId}
+          activeChangeId={activeChangeId}
+          onSelectChange={setActiveChangeId}
+          onAcceptChange={handleAcceptChange}
+          onRejectChange={handleRejectChange}
+          onManualEdit={handleManualEdit}
+          onInsertClause={handleInsertClause}
+          onReplyComment={handleReplyComment}
+          onAddComment={handleAddComment}
+          onResolveComment={handleResolveComment}
+          onApplyTypography={handleApplyTypography}
+        />
+        )}
+
+        {sidebarOpen && (
+          redlinePreview ? (
+            <RedlinePreviewPanel
+              fileName={redlinePreview.fileName}
+              trackedChanges={redlinePreview.trackedChanges}
+              comments={redlinePreview.comments}
+              activeChangeId={redlineActiveChangeId}
+              shortcutsDisabled={showExportModal || showCompareModal || showMcpModal || showDocPicker}
+              onJumpToAnchor={handleJumpToRedlineAnchor}
+            />
+          ) : (
+            <InspectorPanel
+              trackedChanges={snapshot.trackedChanges}
+              comments={snapshot.comments}
+              audit={audit}
+              activeTab={inspectorTab}
+              activeChangeId={activeChangeId}
+              isAuditing={isAuditing}
+              onChangeTab={setInspectorTab}
+              onJumpToAnchor={handleJumpToAnchor}
+              onAcceptChange={handleAcceptChange}
+              onRejectChange={handleRejectChange}
+              onAcceptAllAi={handleAcceptAllAi}
+              isAcceptingAllAi={isAcceptingAllAi}
+              onRunAudit={handleRunAudit}
+              onResolveComment={handleResolveComment}
+              onDeleteAssistantThread={handleDeleteAssistantThread}
+              onSetCommentInternal={handleSetCommentInternal}
+              lostInternalMarks={snapshot?.lostInternalMarks}
+              lawyerAuthor={defaultAuthor}
+              confirmedAuthorAliases={snapshot?.confirmedAuthorAliases}
+              {...reviewFlow.inspectorProps}
+            />
+          )
+        )}
+      </div>
+
+      {/* Modals */}
+      {showExportModal && (
+        <ExportClientModal
+          fileName={model.fileName}
+          defaultAuthor={defaultAuthor}
+          openVerificationFlags={audit?.summary.openVerificationFlags ?? 0}
+          trackedChanges={snapshot.trackedChanges}
+          comments={snapshot.comments}
+          clientExportBlockers={snapshot.clientExportBlockers}
+          cleanExportBlockers={snapshot.cleanExportBlockers}
+          clientExportBlockersWithComments={snapshot.clientExportBlockersWithComments}
+          hiddenText={snapshot.hiddenText}
+          authorAliasWarnings={snapshot.authorAliasWarnings}
+          confirmedAuthorAliases={snapshot.confirmedAuthorAliases}
+          missingFonts={snapshot.missingFonts}
+          assistantCommentCount={snapshot.assistantComments}
+          exportListsReady={snapshot.exportInfoRevision === snapshot.docRevision}
+          docRevision={snapshot.docRevision}
+          onClose={() => setShowExportModal(false)}
+          onExport={handleExportForClient}
+          onExportPdf={handleExportPdf}
+          onConfirmAuthorAlias={handleSetAuthorAlias}
+          onAcceptChange={handleAcceptChange}
+          onRejectChange={handleRejectChange}
+          onAcceptAllByAuthor={handleAcceptAllByAuthor}
+          onRejectAllByAuthor={handleRejectAllByAuthor}
+        />
+      )}
+
+      {showCompareModal && (
+        <CompareVersionsModal
+          files={workspaceFiles}
+          left={compareLeft}
+          right={compareRight}
+          leftPolicy={compareLeftPolicy}
+          rightPolicy={compareRightPolicy}
+          overwrite={compareOverwrite}
+          isComparing={isComparing}
+          result={compareResult}
+          error={compareError}
+          diskCompare={diskCompare}
+          onChangeLeft={(value) => {
+            setCompareLeft(value);
+            resetCompareOutcome();
+          }}
+          onChangeRight={(value) => {
+            setCompareRight(value);
+            resetCompareOutcome();
+          }}
+          onChangeLeftPolicy={setCompareLeftPolicy}
+          onChangeRightPolicy={setCompareRightPolicy}
+          onChangeOverwrite={setCompareOverwrite}
+          onSubmit={() => {
+            void handleRunCompare();
+          }}
+          isOpeningRedline={isOpeningRedline}
+          onOpenRedlinePreview={(fileName) => {
+            void handleOpenRedlinePreview(fileName).catch(() => undefined);
+          }}
+          onClose={() => {
+            setShowCompareModal(false);
+            if (diskCompare) {
+              compareSeq.current += 1;
+              setDiskCompare(null);
+              resetCompareOutcome();
+              setIsComparing(false);
+            }
+          }}
+        />
+      )}
+
+      {showMcpModal && (
+        <McpConnectModal
+          docId={model.docId}
+          workspaceDir={workspaceDir}
+          defaultAuthor={defaultAuthor}
+          logs={logs}
+          onClose={() => setShowMcpModal(false)}
+          onExecuteTool={handleExecuteMcpTool}
+        />
+      )}
+
+      {showDocPicker && (
+        <DocumentPickerModal
+          files={workspaceFiles}
+          redlineFiles={redlineFiles}
+          currentFileName={model.fileName}
+          activeRedlineFileName={redlinePreview?.fileName ?? null}
+          workspaceDir={workspaceDir}
+          onClose={() => setShowDocPicker(false)}
+          onOpenRedlinePreview={(relPath) => handleOpenRedlinePreview(relPath)}
+          onOpenFile={(relPath) => switchDocument(() => hubClient.openDocument(relPath, 'review'), (opened) => {
+            redlineSeq.current += 1;
+            setRedlinePreview(null);
+            setRedlineActiveChangeId(null);
+            setExternalChange(opened.externalChange ?? null);
+            setModel(opened.model);
+            setSnapshot(opened.snapshot);
+            setAudit(opened.audit);
+            setLogs(opened.logs ?? []);
+            setActiveChangeId(null);
+            notify(`Otwarto dokument: ${opened.model.fileName}`);
+          })}
+          onUploadFile={(file) => switchDocument(() => hubClient.uploadDocx(file), (uploaded) => {
+            redlineSeq.current += 1;
+            setRedlinePreview(null);
+            setRedlineActiveChangeId(null);
+            setExternalChange(null);
+            setModel(uploaded.model);
+            setSnapshot(uploaded.snapshot);
+            setAudit(uploaded.audit);
+            setLogs(uploaded.logs ?? []);
+            setActiveChangeId(null);
+            void refreshWorkspaceList();
+            notify(`Wgrano i otwarto plik: ${uploaded.model.fileName}`);
+          })}
+          onResetCurrent={() => switchDocument(() => hubClient.resetToOriginal(model.docId), (reset) => {
+            redlineSeq.current += 1;
+            setRedlinePreview(null);
+            setRedlineActiveChangeId(null);
+            setExternalChange(null);
+            setModel(reset.model);
+            setSnapshot(reset.snapshot);
+            setAudit(reset.audit);
+            setLogs(reset.logs ?? []);
+            setActiveChangeId(null);
+            setReloadNonce((n) => n + 1);
+            notify('Przywrócono stan z pliku oryginalnego (read-only).');
+          })}
+        />
+      )}
+      {reviewFlow.showShortcutsHelp && (
+        <ShortcutsHelpModal onClose={reviewFlow.closeShortcutsHelp} />
+      )}
+    </div>
+  );
+}

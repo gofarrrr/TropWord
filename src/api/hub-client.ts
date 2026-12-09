@@ -1,0 +1,714 @@
+import type {
+  ApplyResult,
+  CompareWorkspaceOptions,
+  CompareWorkspaceResult,
+  DocumentModel,
+  DocumentSnapshot,
+  ExportMode,
+  ExportOptions,
+  ExportPdfOptions,
+  ExportPdfResult,
+  ExportResult,
+  ExternalChangeNotice,
+  LegalAuditReport,
+  OpenChangesPerSide,
+  OpenChangesPolicy,
+  RedlineFileSummary,
+  RedlinePreviewData,
+  SaveCopyResult,
+  SessionLogEntry,
+  WorkMode,
+  WorkspaceFileSummary,
+} from '../core/types';
+
+export interface ActiveSessionPayload {
+  docId: string;
+  model: DocumentModel;
+  snapshot: DocumentSnapshot;
+  audit: LegalAuditReport;
+  logs: SessionLogEntry[];
+  externalChange?: ExternalChangeNotice;
+}
+
+export interface BootstrapInfo {
+  ok: boolean;
+  token: string;
+  author: string;
+  workspaceDir: string;
+  hubPort?: number;
+  /** R3: which window to show (`LEXDOCX_UI`); absent from older hubs = sheet. */
+  ui?: 'sheet' | 'folio';
+  engine?: 'ooxml' | 'folio';
+}
+
+export interface HubWsEvent {
+  type: string;
+  docId?: string;
+  payload: unknown;
+}
+
+/** State of the connection with the hub shown in every panel width (UI-04). */
+export type HubConnectionState = 'connected' | 'reconnecting' | 'session-lost';
+
+/** Result of the window's save (R3 protocol). */
+export type EditorSaveOutcome =
+  | { status: 'applied' | 'unchanged'; docRevision: number }
+  | { status: 'stale' | 'rejected'; docRevision: number; reason: string };
+
+export const SESSION_LOST_MESSAGE =
+  'Hub został uruchomiony ponownie i nie rozpoznaje tej karty (sesja przeglądarki wygasła). Otwórz nowy adres z #token=… wypisany przez Hub albo poleceniem „lex-docx-mcp --print-url”.';
+
+interface RevisionResponse {
+  decisionMessage: string;
+  model: DocumentModel;
+  snapshot: DocumentSnapshot;
+  audit: LegalAuditReport;
+}
+
+interface BulkRevisionResponse extends RevisionResponse {
+  listedCount: number;
+  unresolved: Array<{ changeId: string; locationLabel: string }>;
+}
+
+class HubApiClient {
+  private token: string | null = null;
+  private ws: WebSocket | null = null;
+  private reconnectTimer: number | null = null;
+  private wsListeners = new Set<(event: HubWsEvent) => void>();
+  private statusListeners = new Set<(connected: boolean) => void>();
+  private stateListeners = new Set<(state: HubConnectionState) => void>();
+  private isConnected = false;
+  private connectionState: HubConnectionState = 'reconnecting';
+  /** R3 / BEZ-09: the document this tab shows; events of other documents are dropped here and on the hub. */
+  private watchedDocId: string | null = null;
+  private watchFlush = false;
+  private everConnected = false;
+
+  async initSession(): Promise<BootstrapInfo> {
+    // PRD §5: If opened with #token=... from CLI, exchange it for HttpOnly cookie and strip URL hash immediately
+    const hash = window.location.hash;
+    const match = hash.match(/token=([a-f0-9]+)/i);
+    if (match) {
+      const urlToken = match[1];
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      const res = await fetch('/api/auth/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ token: urlToken }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as BootstrapInfo;
+        this.token = data.token;
+        this.connectWebSocket();
+        return data;
+      }
+    }
+
+    const res = await fetch('/api/auth/bootstrap', { method: 'POST', credentials: 'same-origin' });
+    if (!res.ok) {
+      // Without a valid session cookie the hub answers 401: the page must be opened from the one-time
+      // URL (with #token=…) that the hub prints on start.
+      throw new Error(
+        res.status === 401
+          ? 'Brak sesji z lokalnym Hubem MCP. Otwórz adres wypisany przez Hub przy starcie (z fragmentem #token=…) albo wypisz nowy poleceniem „lex-docx-mcp --print-url”.'
+          : 'Nie udało się nawiązać bezpiecznej sesji z lokalnym Hubem MCP.'
+      );
+    }
+    const data = (await res.json()) as BootstrapInfo;
+    this.token = data.token;
+    this.connectWebSocket();
+    return data;
+  }
+
+  private headers(extra?: Record<string, string>): Record<string, string> {
+    return {
+      ...(this.token
+        ? {
+            'X-LexDocx-Token': this.token,
+            Authorization: `Bearer ${this.token}`,
+          }
+        : {}),
+      ...extra,
+    };
+  }
+
+  private connectWebSocket(): void {
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${protocol}//${window.location.host}/ws`;
+
+    try {
+      const socket = new WebSocket(url);
+      this.ws = socket;
+
+      socket.onopen = () => {
+        this.everConnected = true;
+        this.sendSubscription();
+        this.setConnected(true);
+      };
+
+      socket.onmessage = (ev) => {
+        let parsed: HubWsEvent;
+        try {
+          parsed = JSON.parse(String(ev.data)) as HubWsEvent;
+        } catch {
+          return;
+        }
+        // BEZ-09: a document event that is not for the document of this tab never reaches the view.
+        if (parsed.docId !== undefined && parsed.docId !== this.watchedDocId) return;
+        for (const listener of this.wsListeners) {
+          try {
+            listener(parsed);
+          } catch {
+            // Isolate listener errors
+          }
+        }
+      };
+
+      socket.onclose = () => {
+        this.setConnected(false);
+        this.ws = null;
+        if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+        // UI-04: after a hub restart the session cookie may be gone; re-authenticate before reconnecting.
+        this.reconnectTimer = window.setTimeout(() => void this.reauthenticate(), this.everConnected ? 1000 : 2500);
+      };
+
+      socket.onerror = () => {
+        this.setConnected(false);
+      };
+    } catch {
+      this.setConnected(false);
+    }
+  }
+
+  private setConnected(val: boolean): void {
+    this.isConnected = val;
+    for (const listener of this.statusListeners) {
+      listener(val);
+    }
+    if (val) this.setState('connected');
+    else if (this.connectionState !== 'session-lost') this.setState('reconnecting');
+  }
+
+  private setState(state: HubConnectionState): void {
+    this.connectionState = state;
+    for (const listener of this.stateListeners) listener(state);
+  }
+
+  /** UI-04: re-reads the token with the session cookie (bootstrap) and reconnects; a lost session is a visible state. */
+  async reauthenticate(): Promise<boolean> {
+    try {
+      const res = await fetch('/api/auth/bootstrap', { method: 'POST', credentials: 'same-origin' });
+      if (res.status === 401) {
+        this.setState('session-lost');
+        this.reconnectTimer = window.setTimeout(() => void this.reauthenticate(), 5000);
+        return false;
+      }
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as BootstrapInfo;
+      this.token = data.token;
+      this.connectWebSocket();
+      return true;
+    } catch {
+      this.setState('reconnecting');
+      if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = window.setTimeout(() => void this.reauthenticate(), 2500);
+      return false;
+    }
+  }
+
+  /** Fetch with one re-authentication attempt when the hub answers 401 (token changed after a restart). */
+  private async authedFetch(url: string, init: RequestInit = {}): Promise<Response> {
+    const run = () => fetch(url, { ...init, headers: this.headers(init.headers as Record<string, string> | undefined), credentials: 'same-origin' });
+    const res = await run();
+    if (res.status !== 401) return res;
+    return (await this.reauthenticate()) ? run() : res;
+  }
+
+  private sendSubscription(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify(this.watchedDocId
+      ? { type: 'subscribe', docId: this.watchedDocId, flush: this.watchFlush }
+      : { type: 'subscribe', docId: null }));
+  }
+
+  /** The tab shows this document; with `flush` the hub asks it to save before an agent's operation. */
+  watchDocument(docId: string | null, options: { flush?: boolean } = {}): void {
+    if (this.watchedDocId === docId && this.watchFlush === Boolean(options.flush)) return;
+    this.watchedDocId = docId;
+    this.watchFlush = Boolean(options.flush);
+    this.sendSubscription();
+  }
+
+  /**
+   * Answer to `editor:flush` (after the save): the paraIds of paragraphs with edits the hub does not hold, or
+   * `unknown` when the window could not compute them (R3c: the hub then refuses agent operations on the document).
+   */
+  acknowledgeFlush(docId: string, flushId: string, pending: string[] | 'unknown', caretParaId?: string | null): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const payload = pending === 'unknown' ? { pendingParaIds: [], pendingUnknown: true } : { pendingParaIds: pending };
+    // R3n D3b: the paragraph with the lawyer's caret, only while the lawyer is active in the window.
+    this.ws.send(JSON.stringify({ type: 'editor:flush-ack', docId, flushId, ...payload, ...(caretParaId ? { caretParaId } : {}) }));
+  }
+
+  subscribeState(listener: (state: HubConnectionState) => void): () => void {
+    this.stateListeners.add(listener);
+    listener(this.connectionState);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  async getWorkingCopy(docId: string): Promise<{ bytes: ArrayBuffer; docRevision: number; savedFrom?: string }> {
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/working-copy`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Nie udało się pobrać kopii roboczej z Hubu.');
+    }
+    const savedFrom = res.headers.get('X-LexDocx-Saved-From') ?? undefined;
+    return { bytes: await res.arrayBuffer(), docRevision: Number(res.headers.get('X-LexDocx-Doc-Revision')), savedFrom };
+  }
+
+  async paraIdMap(docId: string): Promise<{ docRevision: number; paraIds: Record<string, string> }> {
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/para-ids`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się odczytać akapitów dokumentu.');
+    return data;
+  }
+
+  async editorSave(docId: string, baseRevision: number, bytes: ArrayBuffer): Promise<EditorSaveOutcome> {
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/editor-save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-LexDocx-Base-Revision': String(baseRevision) },
+      body: bytes,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 409) return { status: 'stale', docRevision: Number(data.docRevision), reason: String(data.error) };
+    if (res.status === 422) return { status: 'rejected', docRevision: Number(data.docRevision), reason: String(data.error) };
+    if (!res.ok) throw new Error(data.error || 'Nie udało się zapisać poprawek z okna.');
+    return data as EditorSaveOutcome;
+  }
+
+  subscribeWs(
+    listener: (event: HubWsEvent) => void
+  ): () => void {
+    this.wsListeners.add(listener);
+    return () => this.wsListeners.delete(listener);
+  }
+
+  subscribeStatus(listener: (connected: boolean) => void): () => void {
+    this.statusListeners.add(listener);
+    listener(this.isConnected);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  /** R3h: `docId` (the document the window last showed) becomes the active one when it is open in the hub. */
+  async getActiveSession(docId?: string | null): Promise<ActiveSessionPayload | null> {
+    const res = await fetch(docId ? `/api/documents/active?docId=${encodeURIComponent(docId)}` : '/api/documents/active', {
+      headers: this.headers(),
+      credentials: 'same-origin',
+    });
+    if (!res.ok) throw new Error('Nie udało się pobrać aktywnego dokumentu.');
+    const data = (await res.json()) as { active: ActiveSessionPayload | null };
+    return data.active;
+  }
+
+  async listWorkspaceFiles(): Promise<{
+    workspaceDir: string;
+    activeDocId: string | null;
+    files: WorkspaceFileSummary[];
+    redlineFiles?: RedlineFileSummary[];
+  }> {
+    const res = await fetch('/api/workspace/files', {
+      headers: this.headers(),
+      credentials: 'same-origin',
+    });
+    if (!res.ok) throw new Error('Nie udało się wczytać listy dokumentów.');
+    return res.json();
+  }
+
+  /** R6: fetches read-only metadata for a `.redline.docx` comparison file (never creates a session). */
+  async getRedlinePreview(relativePath: string): Promise<RedlinePreviewData> {
+    const res = await fetch(`/api/redlines/preview?file=${encodeURIComponent(relativePath)}`, {
+      headers: this.headers(),
+      credentials: 'same-origin',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Nie udało się otworzyć podglądu porównania.');
+    }
+    return data as RedlinePreviewData;
+  }
+
+  /** R6: fetches in-memory `.redline.docx` bytes enriched with `w14:paraId` for read-only Folio rendering. */
+  async getRedlinePreviewBytes(bytesUrl: string): Promise<ArrayBuffer> {
+    const res = await fetch(bytesUrl, {
+      headers: this.headers(),
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Nie udało się wczytać pliku porównania.');
+    }
+    return res.arrayBuffer();
+  }
+
+  async openDocument(filePath: string, mode: WorkMode = 'review'): Promise<ActiveSessionPayload> {
+    const res = await fetch('/api/documents/open', {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify({ filePath, mode }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Błąd otwierania dokumentu.');
+    return data;
+  }
+
+  async uploadDocx(file: File): Promise<ActiveSessionPayload> {
+    const buf = await file.arrayBuffer();
+    const res = await fetch('/api/workspace/upload', {
+      method: 'POST',
+      headers: this.headers({
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': encodeURIComponent(file.name),
+      }),
+      credentials: 'same-origin',
+      body: buf,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się wgrać pliku .docx.');
+    return data;
+  }
+
+  async setWorkMode(docId: string, mode: WorkMode): Promise<void> {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/mode`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify({ mode }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Błąd zmiany trybu pracy.');
+    }
+  }
+
+  async applyManualEdit(
+    docId: string,
+    anchorId: string,
+    newText: string
+  ): Promise<{ result: ApplyResult; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/manual-edit`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify({ anchorId, newText }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się zapisać edycji ręcznej.');
+    return data;
+  }
+
+  async resolveChange(
+    docId: string,
+    changeId: string,
+    action: 'accept' | 'reject'
+  ): Promise<RevisionResponse & { result: ApplyResult }> {
+    const res = await fetch(
+      `/api/documents/${encodeURIComponent(docId)}/changes/${encodeURIComponent(changeId)}/${action}`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        credentials: 'same-origin',
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się przetworzyć zmiany.');
+    return data;
+  }
+
+  async acceptAllChanges(
+    docId: string,
+    onlyAuthor?: string
+  ): Promise<BulkRevisionResponse & { acceptedCount: number }> {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/changes/accept-all`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify({ onlyAuthor }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się przyjąć wszystkich zmian.');
+    return data;
+  }
+
+  async rejectAllChanges(
+    docId: string,
+    onlyAuthor: string
+  ): Promise<BulkRevisionResponse & { rejectedCount: number }> {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/changes/reject-all`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify({ onlyAuthor }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Błąd obsługi zmiany.');
+    return data;
+  }
+
+  /** R4g D9: deletes a whole thread of the assistant; without `confirm` the hub answers with the numbers and refuses. */
+  async deleteAssistantCommentThread(
+    docId: string,
+    commentId: string,
+    confirm: boolean
+  ): Promise<{ removedComments: number; removedRepliesByOthers: number; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport; logs: SessionLogEntry[] }> {
+    const res = await fetch(
+      `/api/documents/${encodeURIComponent(docId)}/comments/${encodeURIComponent(commentId)}/delete-thread`,
+      { method: 'POST', headers: this.headers({ 'Content-Type': 'application/json' }), credentials: 'same-origin', body: JSON.stringify({ confirm }) }
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się usunąć wątku komentarzy.');
+    return data;
+  }
+
+  /** R4g B5: marks a comment of the lawyer internal (or takes the mark off). */
+  async setCommentInternal(
+    docId: string,
+    commentId: string,
+    internal: boolean
+  ): Promise<{ model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport; logs: SessionLogEntry[] }> {
+    const res = await fetch(
+      `/api/documents/${encodeURIComponent(docId)}/comments/${encodeURIComponent(commentId)}/internal`,
+      { method: 'POST', headers: this.headers({ 'Content-Type': 'application/json' }), credentials: 'same-origin', body: JSON.stringify({ internal }) }
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się oznaczyć komentarza.');
+    return data;
+  }
+
+  /** R-WC5 (G4): explicitly confirms or revokes an author alias as the lawyer's own for this document. */
+  async setAuthorAlias(
+    docId: string,
+    alias: string,
+    treatAsOwn = true,
+  ): Promise<{
+    ok: boolean;
+    docId: string;
+    alias: string;
+    treatAsOwn: boolean;
+    confirmedAuthorAliases: string[];
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+    logs: SessionLogEntry[];
+  }> {
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/author-aliases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ alias, treatAsOwn }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Nie udało się zapisać decyzji o aliasie autora.');
+    return data;
+  }
+
+  async resolveComment(
+    docId: string,
+    commentId: string,
+    resolved: boolean
+  ): Promise<{ model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
+    const res = await fetch(
+      `/api/documents/${encodeURIComponent(docId)}/comments/${encodeURIComponent(commentId)}/resolve`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        credentials: 'same-origin',
+        body: JSON.stringify({ resolved }),
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się zaktualizować wątku.');
+    return data;
+  }
+
+  async resetToOriginal(docId: string): Promise<ActiveSessionPayload> {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/reset`, {
+      method: 'POST',
+      headers: this.headers(),
+      credentials: 'same-origin',
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się przywrócić oryginału.');
+    return data;
+  }
+
+  /** R-WC1 / G2: discards the in-memory session and reloads the document from disk. */
+  async reloadDocument(docId: string, confirm = false): Promise<ActiveSessionPayload & { reloadedFrom?: string }> {
+    const res = await this.authedFetch('/api/reload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ docId, ...(confirm ? { confirm: true } : {}) }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || 'Nie udało się przeładować dokumentu z dysku.') as Error & { code?: string };
+      if (typeof data.code === 'string') err.code = data.code;
+      throw err;
+    }
+    return data;
+  }
+
+  async applyLawyerProposal<T>(
+    docId: string,
+    tool: 'propose_insert_paragraph' | 'propose_comment',
+    args: Record<string, unknown>
+  ): Promise<{ tool: string; result: T }> {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/manual-proposal/${tool}`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify(args),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Błąd ręcznej edycji.');
+    return data;
+  }
+
+  async callMcpTool<T = unknown>(
+    tool: string,
+    args: Record<string, unknown>
+  ): Promise<{ tool: string; result: T }> {
+    const res = await fetch('/api/mcp/call', {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify({ tool, args }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Błąd wywołania narzędzia MCP.');
+    return data;
+  }
+
+  async exportForClient(
+    docId: string,
+    mode: ExportMode,
+    lawyerAuthor: string,
+    options: ExportOptions = {}
+  ): Promise<ExportResult> {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/export`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      credentials: 'same-origin',
+      body: JSON.stringify({ mode, lawyerAuthor, ...options }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const err = new Error(data.error || 'Błąd eksportu dokumentu.') as Error & {
+        code?: string;
+        outputFileName?: string;
+      };
+      if (typeof data.code === 'string') err.code = data.code;
+      if (typeof data.outputFileName === 'string') err.outputFileName = data.outputFileName;
+      throw err;
+    }
+    return data;
+  }
+
+  /** EKS-08: what blocks each export for the current revision of the document, from the trial export in the hub. */
+  async getExportInfo(docId: string): Promise<
+    Pick<DocumentSnapshot, 'docRevision' | 'exportInfoRevision' | 'clientExportBlockers' | 'cleanExportBlockers' | 'assistantComments' | 'clientExportBlockersWithComments' | 'hiddenText' | 'authorAliasWarnings' | 'confirmedAuthorAliases' | 'missingFonts'>
+  > {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/export-info`, {
+      headers: this.headers(),
+      credentials: 'same-origin',
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Nie udało się sprawdzić, czy eksport jest możliwy.');
+    return data;
+  }
+
+  /** R6c: exports a PDF of the clean final document (`X.final.pdf`). */
+  async exportPdf(
+    docId: string,
+    lawyerAuthor: string,
+    options: ExportPdfOptions = {},
+  ): Promise<ExportPdfResult> {
+    const res = await this.authedFetch('/api/export-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ docId, lawyerAuthor, ...options }),
+    });
+    const data = await res.json().catch(() => null);
+    if (data && typeof data.ok === 'boolean') {
+      return data as ExportPdfResult;
+    }
+    throw new Error(data?.error || 'Nie udało się zapisać pliku PDF.');
+  }
+
+  /** R6b: compares two original workspace .docx files and saves `<stem of right>.redline.docx`. */
+  async compareWorkspaceDocuments(options: CompareWorkspaceOptions): Promise<CompareWorkspaceResult> {
+    const res = await this.authedFetch('/api/compare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options),
+    });
+    const data = await res.json().catch(() => null);
+    if (data && typeof data.ok === 'boolean') {
+      return data as CompareWorkspaceResult;
+    }
+    throw new Error(data?.error || 'Nie udało się porównać wersji dokumentów.');
+  }
+
+  /** R-WC3 (G2): compares the live session (or live window bytes) against the externally modified file on disk (redline). */
+  async compareSessionWithDisk(
+    docId: string,
+    options: {
+      target?: 'oryginał' | 'kopia robocza';
+      openChanges?: OpenChangesPolicy | OpenChangesPerSide;
+      overwrite?: boolean;
+      windowBytes?: Uint8Array;
+    } = {},
+  ): Promise<CompareWorkspaceResult> {
+    const { windowBytes, ...rest } = options;
+    const hasBytes = Boolean(windowBytes && windowBytes.byteLength > 0);
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/compare-disk`, {
+      method: 'POST',
+      headers: hasBytes
+        ? {
+            'Content-Type': 'application/octet-stream',
+            'X-LexDocx-Compare-Options': encodeURIComponent(JSON.stringify(rest)),
+          }
+        : { 'Content-Type': 'application/json' },
+      body: hasBytes
+        ? new Uint8Array(windowBytes!.buffer, windowBytes!.byteOffset, windowBytes!.byteLength).slice()
+        : JSON.stringify(rest),
+    });
+    const data = await res.json().catch(() => null);
+    if (data && typeof data.ok === 'boolean') {
+      return data as CompareWorkspaceResult;
+    }
+    throw new Error(data?.error || 'Nie udało się porównać sesji z wersją na dysku.');
+  }
+
+  /** R-WC3 (G1 / G2): saves the live session (or live window bytes) as a new standalone `.docx` copy without modifying disk files. */
+  async saveSessionAsCopy(docId: string, windowBytes?: Uint8Array): Promise<SaveCopyResult & { logs?: SessionLogEntry[] }> {
+    const hasBytes = Boolean(windowBytes && windowBytes.byteLength > 0);
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/save-copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': hasBytes ? 'application/octet-stream' : 'application/json' },
+      body: hasBytes
+        ? new Uint8Array(windowBytes!.buffer, windowBytes!.byteOffset, windowBytes!.byteLength).slice()
+        : JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Nie udało się zapisać kopii sesji.');
+    }
+    return data as SaveCopyResult & { logs?: SessionLogEntry[] };
+  }
+}
+
+export const hubClient = new HubApiClient();

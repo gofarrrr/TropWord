@@ -1,0 +1,381 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {
+  applyPolishTypographyToText,
+  applyTypographyToDocument,
+  detectLegalCitations,
+  formatVerificationDisplay,
+  isVerificationOpen,
+  runLegalAudit,
+  trackedChangePlaceholder,
+  verificationFlagDescription,
+} from './legal-audit';
+import { buildSampleBipContractModel, buildSampleItContractModel } from './sample-contracts';
+
+test('detectLegalCitations finds Polish statutory articles, acts, and court case signatures', () => {
+  const text =
+    'Na mocy art. 471 k.c. oraz art. 74 ust. 4 u.p.a.p.p., z uwzględnieniem wyroku SN II CSK 123/22 i ustawa z dnia 4 lutego 1994 r. o prawie autorskim.';
+  const cites = detectLegalCitations(text);
+  assert.ok(cites.some((c) => c.includes('art. 471 k.c.')));
+  assert.ok(cites.some((c) => c.includes('II CSK 123/22')));
+  assert.ok(cites.some((c) => c.toLowerCase().includes('ustawa z dnia 4 lutego 1994')));
+});
+
+test('runLegalAudit detects undefined capitalized term, unused definition, party variant mismatch, broken § ref and missing annex', () => {
+  const model = buildSampleItContractModel();
+  const report = runLegalAudit(model);
+
+  assert.ok(report.summary.definitions >= 2, 'Expected definition findings');
+  assert.ok(report.summary.crossRefs >= 2, 'Expected broken cross-ref findings');
+  assert.ok(report.summary.citations >= 1, 'Expected citation findings');
+  assert.ok(report.summary.openVerificationFlags >= 1, 'Expected open verification flags');
+
+  assert.ok(
+    report.findings.some((f) => f.category === 'definitions' && f.title.includes('Kod Źródłowy')),
+    'Should detect undefined mid-sentence capitalized term Kod Źródłowy'
+  );
+  assert.ok(
+    report.findings.some(
+      (f) => f.category === 'definitions' && f.title.includes('Okres Gwarancji')
+    ),
+    'Should detect unused definition Okres Gwarancji'
+  );
+  assert.ok(
+    report.findings.some(
+      (f) => f.category === 'definitions' && f.title.includes('Zamawiający / Zleceniodawca')
+    ),
+    'Should detect Zamawiający vs Zleceniodawca mismatch'
+  );
+  assert.ok(
+    report.findings.some((f) => f.category === 'cross_refs' && f.title.includes('§ 8 ust. 2')),
+    'Should detect non-existent § 8 ust. 2'
+  );
+  assert.ok(
+    report.findings.some((f) => f.category === 'cross_refs' && f.title.includes('Załącznik nr 3')),
+    'Should detect missing Załącznik nr 3'
+  );
+});
+
+test('applyPolishTypographyToText applies NBSP, Polish quotes, and en-dashes', () => {
+  const input = 'W umowie z dnia 1 maja 2026 r. kwota 100 zł - zwana "Kwotą" w § 2 ust. 1.';
+  const out = applyPolishTypographyToText(input);
+  assert.ok(out.includes('„Kwotą”'));
+  assert.ok(out.includes(' – '));
+  assert.ok(out.includes('100\u00A0zł'));
+  assert.ok(out.includes('§\u00A02'));
+  assert.ok(out.includes('z\u00A0dnia'));
+});
+
+test('applyTypographyToDocument enforces safety lock on full_clean_no_track_changes in review mode', () => {
+  const model = buildSampleItContractModel();
+  model.mode = 'review';
+
+  const blocked = applyTypographyToDocument(model, 'full_clean_no_track_changes');
+  assert.equal(blocked.status, 'rejected');
+  assert.match(blocked.reason || '', /Blokada bezpieczeństwa/);
+
+  const allowedNewOnly = applyTypographyToDocument(model, 'new_changes_only');
+  assert.equal(allowedNewOnly.status, 'applied');
+
+  model.mode = 'draft';
+  const allowedDraft = applyTypographyToDocument(model, 'full_clean_no_track_changes');
+  assert.equal(allowedDraft.status, 'applied');
+});
+
+test('ADR-043 cross-ref audit reports exact counts for Word auto-numbered (<w:numPr>) sections without false errors', () => {
+  const bip = buildSampleBipContractModel();
+  const report = runLegalAudit(bip, ['cross_refs']);
+
+  // BIP contract has 3 § references pointing to auto-numbered headings (§ 2 ust. 1, § 3 ust. 2, § 3 ust. 1)
+  // plus 1 genuine missing annex reference (Załącznik nr 4)
+  assert.equal(report.crossRefSummary.uncheckedAutoNumberedCount, 3);
+  assert.equal(report.crossRefSummary.checkedReferences, 1);
+  assert.equal(report.crossRefSummary.brokenReferences, 1);
+  assert.match(
+    report.crossRefSummary.summarySentence,
+    /Liczba sprawdzonych wystąpień: 1.*liczba wystąpień pominiętych z powodu numeracji automatycznej Worda: 3\./
+  );
+
+  // Zero false-positive error findings on § references when paragraphs use <w:numPr>
+  const falseBrokenSections = report.findings.filter(
+    (f) => f.category === 'cross_refs' && f.severity === 'error' && f.title.includes('§')
+  );
+  assert.equal(falseBrokenSections.length, 0);
+
+  // All 3 skipped auto-numbered references are surfaced as clickable items
+  const clickableSkipped = report.findings.filter((f) => f.isAutoNumberedUnchecked);
+  assert.equal(clickableSkipped.length, 3);
+  assert.ok(clickableSkipped.every((f) => f.anchorId.startsWith('p_')));
+
+  // Missing Załącznik nr 4 is still caught as a real error
+  assert.ok(
+    report.findings.some(
+      (f) => f.category === 'cross_refs' && f.severity === 'error' && f.title.includes('Załącznik nr 4')
+    )
+  );
+});
+
+test('Trop verification rules: empty checks vs not_found vs not_checked vs all found', () => {
+  const empty = {
+    citation: { kind: 'act' as const, text: 'art. 471 k.c.' },
+    checks: [],
+    words: '',
+  };
+  assert.equal(isVerificationOpen(empty), true);
+  assert.equal(formatVerificationDisplay(empty), 'do sprawdzenia: nic nie sprawdzono');
+
+  const notFound = {
+    citation: { kind: 'ruling' as const, text: 'II CSK 123/22' },
+    checks: [
+      { check: 'register' as const, registry: 'SAOS' as const, status: 'found' as const },
+      { check: 'quotation' as const, status: 'not_found' as const },
+    ],
+    words: 'sygnatura znaleziona w SAOS; cytat nieznaleziony w zapisanym tekście',
+  };
+  assert.equal(isVerificationOpen(notFound), true);
+  assert.equal(
+    formatVerificationDisplay(notFound),
+    'sygnatura znaleziona w SAOS; cytat nieznaleziony w zapisanym tekście'
+  );
+
+  const notChecked = {
+    citation: { kind: 'act' as const, text: 'art. 484 § 2 k.c.' },
+    checks: [{ check: 'register' as const, registry: 'ELI' as const, status: 'not_checked' as const }],
+    words: 'ELI nieodpytane (brak połączenia)',
+  };
+  assert.equal(isVerificationOpen(notChecked), true);
+
+  const fullyVerified = {
+    citation: { kind: 'act' as const, text: 'art. 471 k.c.' },
+    checks: [
+      { check: 'register' as const, registry: 'ELI' as const, status: 'found' as const },
+      { check: 'quotation' as const, status: 'checked_found' as const },
+    ],
+    words: 'przepis potwierdzony w ELI; cytat zgodny',
+  };
+  assert.equal(isVerificationOpen(fullyVerified), false);
+});
+
+
+test('F9 reports uncheckable subsection and annex occurrences with reasons and ignores unrelated numbered lists', () => {
+  const model = buildSampleItContractModel();
+  const paragraph = (i: number, text: string, numbered = false) => ({
+    kind: 'paragraph' as const, anchorId: `p_${i}`, style: 'Normal' as const,
+    hasAutoNumbering: numbered, numId: numbered ? '9' : undefined, ilvl: numbered ? 0 : undefined,
+    segments: [{ id: String(i), type: 'text' as const, text }],
+  });
+  model.blocks = [
+    paragraph(1, '§ 1. Treść'),
+    paragraph(2, 'Zwykły element listy', true),
+    paragraph(3, '§ 1 stosuje się odpowiednio. Zob. § 1 ust. 99, § 1 ust. 99, § 999 i Załącznik nr 99.'),
+  ];
+  const { crossRefSummary, findings } = runLegalAudit(model, ['cross_refs']);
+  assert.deepEqual(crossRefSummary, {
+    totalReferencesFound: 5, checkedReferences: 2, brokenReferences: 1,
+    uncheckedReferences: 3, uncheckedAutoNumberedCount: 0,
+    summarySentence: 'Audyt policzył wystąpienia odesłań. Liczba sprawdzonych wystąpień: 2, liczba wystąpień z niezgodnością: 1, liczba niesprawdzonych wystąpień: 3, w tym liczba wystąpień pominiętych z powodu numeracji automatycznej Worda: 0.',
+  });
+  assert.deepEqual(findings.map(({ description }) => description), [
+    'W § 1 nie wykryto jawnej numeracji ustępów, z którą kod mógłby porównać odesłanie.',
+    'W § 1 nie wykryto jawnej numeracji ustępów, z którą kod mógłby porównać odesłanie.',
+    'W wykrytym jawnym nagłówku paragrafu nie znaleziono § 999.',
+    'Kod nie wykrył pozycji wykazu załączników, z którymi mógłby porównać odesłanie.',
+  ]);
+  assert.ok(findings.every((finding) => finding.anchorId === 'p_3'));
+});
+
+test('F9 automatic section findings describe the detected numbering without claiming a particular target exists', () => {
+  const report = runLegalAudit(buildSampleBipContractModel(), ['cross_refs']);
+  const automatic = report.findings.filter((finding) => finding.isAutoNumberedUnchecked);
+  assert.equal(automatic.length, 3);
+  assert.equal(automatic[0].description, 'Nie wykryto jawnego nagłówka § 2. Wykryto akapity z numeracją Worda w formacie paragrafu (§). Kod nie wylicza numerów tych paragrafów.');
+  assert.equal(report.findings.find((finding) => finding.severity === 'error')?.description,
+    'W wykrytej pozycji wykazu załączników nie znaleziono nr 4 (wykryty numer załącznika: 1).');
+});
+
+test('G8 subsection and annex findings use the correct forms for 0, 1, 2, 5, 12 and 22 numbers', () => {
+  for (const count of [0, 1, 2, 5, 12, 22]) {
+    const model = buildSampleItContractModel();
+    const numbers = Array.from({ length: count }, (_, index) => index + 1);
+    const texts = [
+      '§ 1. Treść',
+      ...numbers.map((number) => `${number}. Zapis`),
+      ...numbers.map((number) => `Załącznik nr ${number} – Treść`),
+      'Zob. § 1 ust. 99 i Załącznik nr 99.',
+    ];
+    model.blocks = texts.map((text, index) => ({
+      kind: 'paragraph', anchorId: `p_${index}`, style: 'Normal',
+      segments: [{ id: String(index), type: 'text', text }],
+    }));
+    const { findings } = runLegalAudit(model, ['cross_refs']);
+    const list = numbers.join(', ');
+    const expected = count === 0 ? [
+      'W § 1 nie wykryto jawnej numeracji ustępów, z którą kod mógłby porównać odesłanie.',
+      'Kod nie wykrył pozycji wykazu załączników, z którymi mógłby porównać odesłanie.',
+    ] : [
+      `W § 1 nie wykryto jawnego ust. 99 (${count === 1 ? 'wykryty numer ustępu' : 'wykryte numery ustępów'}: ${list}).`,
+      count === 1
+        ? 'W wykrytej pozycji wykazu załączników nie znaleziono nr 99 (wykryty numer załącznika: 1).'
+        : `W wykrytych pozycjach wykazu załączników nie znaleziono nr 99 (wykryte numery załączników: ${list}).`,
+    ];
+    assert.deepEqual(findings.map(({ description }) => description), expected, `Liczba numerów: ${count}`);
+  }
+});
+
+test('H1 verification flag clears only when every check has the positive status for its kind', () => {
+  const citation = { kind: 'act' as const, text: 'art. 471 k.c.' };
+  const words = '  Własne słowa weryfikatora.\n\t';
+  const positive = new Set(['register:found', 'quotation:checked_found', 'in_force:in_force']);
+  const kinds = ['register', 'quotation', 'in_force', 'future'] as const;
+  const statuses = [
+    'found', 'not_found', 'mismatch', 'not_checkable', 'not_checked', 'checked_found',
+    'in_force', 'repealed', 'unknown', 'not-found', 'checked-found', 'future', undefined,
+  ];
+  for (const kind of kinds) {
+    for (const status of statuses) {
+      const open = isVerificationOpen({
+        citation, words, checks: [{ check: kind, status, registry: 'ELI' } as never],
+      });
+      assert.equal(open, !positive.has(`${kind}:${status}`), `${kind}:${String(status)}`);
+      assert.equal(formatVerificationDisplay({
+        citation, words, checks: [{ check: kind, status, registry: 'ELI' } as never],
+      }), words, `${kind}:${String(status)} words`);
+    }
+  }
+  assert.equal(isVerificationOpen({ citation, words, checks: [{ check: 'register' } as never] }), true);
+  assert.equal(isVerificationOpen({
+    citation, words: '', checks: [
+      { check: 'register', registry: 'ELI', status: 'found' },
+      { check: 'quotation', status: 'checked_found' },
+      { check: 'in_force', status: 'in_force' },
+    ],
+  }), false);
+  for (const checks of [
+    [
+      { check: 'register', registry: 'ELI', status: 'found' },
+      { check: 'in_force', status: 'repealed' },
+    ],
+    [
+      { check: 'register', registry: 'ELI', status: 'checked_found' },
+      { check: 'in_force', status: 'in_force' },
+    ],
+    [
+      { check: 'quotation', status: 'found' },
+      { check: 'in_force', status: 'in_force' },
+    ],
+    [
+      { check: 'in_force', status: 'found' },
+    ],
+    [
+      { check: 'register', registry: 'SAOS', status: 'in_force' },
+    ],
+  ] as const) {
+    assert.equal(isVerificationOpen({ citation, words, checks: checks as never }), true, JSON.stringify(checks));
+  }
+  const empty = { citation, checks: [], words };
+  assert.equal(isVerificationOpen(empty), true);
+  assert.equal(formatVerificationDisplay(empty), `do sprawdzenia: nic nie sprawdzono\n${words}`);
+  assert.equal(formatVerificationDisplay({ citation, checks: [], words: '' }), 'do sprawdzenia: nic nie sprawdzono');
+  assert.equal(
+    verificationFlagDescription,
+    'Flaga „do sprawdzenia” znika tylko wtedy, gdy lista checks ma długość większą od 0 i każde sprawdzenie ma stan dodatni swojego rodzaju: register → found, quotation → checked_found, in_force → in_force. Inny stan, brak stanu albo nieznany rodzaj zostawia flagę. Pole words jest pokazywane dosłownie.'
+  );
+  const mcp = fs.readFileSync(new URL('../mcp/stdio-server.ts', import.meta.url), 'utf8');
+  assert.match(mcp, /\.describe\(verificationFlagDescription\)/);
+  assert.match(mcp, /cytowania prawne\)\. \$\{verificationFlagDescription\}/);
+});
+
+test('F10 verification closes only for recognized positive check kinds and preserves words after the empty-check message', () => {
+  const base = { citation: { kind: 'act' as const, text: 'art. 471 k.c.' }, words: '', checks: [] };
+  assert.equal(isVerificationOpen({
+    ...base, checks: [{ check: 'quotation', status: 'checked_found' }],
+  }), false);
+  assert.equal(isVerificationOpen({
+    ...base, checks: [{ check: 'in_force', status: 'in_force' }],
+  }), false);
+  for (const check of [
+    { check: 'in_force', status: 'found' },
+    { check: 'future', status: 'found' },
+    { check: 'quotation', status: 'found' },
+    { check: 'register', status: 'future' },
+  ]) assert.equal(isVerificationOpen({ ...base, checks: [check as never] }), true);
+  assert.equal(formatVerificationDisplay({ ...base, checks: [{ check: 'future', status: 'found' } as never] }),
+    'Nierozpoznany rodzaj sprawdzenia.');
+  const words = '  Uwaga autora.\n\t';
+  assert.equal(formatVerificationDisplay({ ...base, words }), `do sprawdzenia: nic nie sprawdzono\n${words}`);
+  assert.equal(formatVerificationDisplay({
+    ...base, words: '  ', checks: [{ check: 'in_force', status: 'unknown' }],
+  }), '  ');
+});
+
+test('J7 a missing section heading is described for 0, 1 and at least 2 detected headings', () => {
+  const paragraph = (anchorId: string, text: string, numbered = false) => ({
+    kind: 'paragraph' as const,
+    anchorId,
+    style: 'Normal' as const,
+    segments: [{ id: anchorId, type: 'text' as const, text }],
+    hasAutoNumbering: numbered,
+    numId: numbered ? '1' : undefined,
+    ilvl: numbered ? 0 : undefined,
+    numberingLevelText: numbered ? '§ %1.' : undefined,
+    numberingStart: numbered ? 1 : undefined,
+  });
+  const descriptions = (blocks: ReturnType<typeof paragraph>[]) => {
+    const model = buildSampleItContractModel();
+    model.blocks = blocks;
+    return runLegalAudit(model, ['cross_refs']).findings.map((finding) => finding.description);
+  };
+  assert.deepEqual(descriptions([
+    paragraph('p_001', 'Pierwszy', true),
+    paragraph('p_002', 'Drugi', true),
+    paragraph('p_003', 'Zob. § 5.'),
+  ]), [
+    'Nie wykryto jawnego nagłówka paragrafu, z którym kod mógłby porównać odesłanie do § 5.',
+  ]);
+  assert.deepEqual(descriptions([
+    paragraph('p_001', '§ 1. Postanowienia ogólne.'),
+    paragraph('p_002', 'Zob. § 9.'),
+  ]), [
+    'W wykrytym jawnym nagłówku paragrafu nie znaleziono § 9.',
+  ]);
+  assert.deepEqual(descriptions([
+    paragraph('p_001', '§ 1. Postanowienia.'),
+    paragraph('p_002', '§ 2. Wynagrodzenie.'),
+    paragraph('p_003', 'Zob. § 9.'),
+  ]), [
+    'W wykrytych jawnych nagłówkach paragrafów nie znaleziono § 9.',
+  ]);
+});
+
+test('J8 an empty insertion is not described as a deletion without replacement text', () => {
+  const deletion = 'Usunięcie fragmentu bez tekstu zastępczego';
+  assert.equal(trackedChangePlaceholder({ kind: 'delete', newText: '' }), deletion);
+  assert.equal(trackedChangePlaceholder({ kind: 'edit', newText: '' }), undefined);
+  assert.equal(trackedChangePlaceholder({ kind: 'insert_paragraph', newText: '' }), undefined);
+  assert.equal(trackedChangePlaceholder({ kind: 'delete', newText: 'Zastępstwo' }), undefined);
+  assert.equal(trackedChangePlaceholder({ kind: 'delete', newText: '', partName: 'word/footer1.xml' }), undefined);
+});
+
+test('K8 a verified citation still matches after a non-breaking space, and a prototype status stays open', () => {
+  const model = buildSampleItContractModel();
+  model.blocks = [{
+    kind: 'paragraph',
+    anchorId: 'p_001',
+    style: 'Normal',
+    segments: [{ id: '1', type: 'text', text: 'Odpowiedzialność według art.\u00A0471 k.c. pozostaje.' }],
+    verifications: [{
+      citation: { kind: 'act', text: 'art. 471 k.c.' },
+      checks: [{ check: 'in_force', status: 'in_force' }],
+      words: 'Sprawdzono w ISAP.',
+    }],
+  }];
+  const finding = runLegalAudit(model, ['citations']).findings.find((item) => item.category === 'citations');
+  assert.equal(finding?.description, 'Sprawdzono w ISAP.');
+  assert.equal(finding?.needsVerification, false);
+  assert.equal(isVerificationOpen({
+    citation: { kind: 'act', text: 'art. 471 k.c.' },
+    words: '',
+    checks: [{ check: 'toString', status: Object.prototype.toString } as never],
+  }), true);
+});

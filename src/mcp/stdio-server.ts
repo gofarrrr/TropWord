@@ -1,0 +1,204 @@
+#!/usr/bin/env tsx
+/**
+ * TropWord (LexDocx) MCP Stdio Server (Layer 1 — Apache-2.0)
+ *
+ * Multi-session architecture (PRD §3):
+ * - Connects to a running local Hub (127.0.0.1:<port>) authenticating via the 0600 discovery file
+ *   in the per-user state directory; works from any working directory. With --workspace it starts
+ *   the hub itself when none runs. Arguments: --workspace, --port, --author, --no-open, --print-url.
+ * - Allows multiple AI client threads (e.g. 2 T3 Code threads + Claude Desktop + Codex)
+ *   to share the exact same pinned browser editor tab without EADDRINUSE conflicts.
+ */
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import { verificationFlagDescription } from '../core/legal-audit';
+import { openInBrowser } from '../hub/open-browser';
+import {
+  createHubToolCaller,
+  formatMcpToolResult,
+  MCP_TOOL_ANNOTATIONS,
+} from './hub-call';
+import { parseMcpArgs, requestLaunchUrl, resolveHub, type McpOptions } from './hub-connection';
+
+let options: McpOptions;
+let callHubTool: (tool: string, args: Record<string, unknown>) => Promise<unknown>;
+
+async function printUrl() {
+  const hub = await resolveHub(options);
+  const url = await requestLaunchUrl(hub);
+  console.log(url);
+  if (!options.noOpen) openInBrowser(url);
+}
+
+async function main() {
+  options = parseMcpArgs(process.argv.slice(2));
+  callHubTool = createHubToolCaller({ resolveHub: () => resolveHub(options) });
+  for (const arg of options.unknown) console.error(`[lex-docx-mcp] Pominięto nieznany argument: ${arg}`);
+  if (options.printUrl) {
+    await printUrl();
+    return;
+  }
+  const server = new McpServer({
+    name: 'lex-docx-mcp',
+    version: '1.0.0',
+  });
+
+  server.tool(
+    'open_document',
+    'Otwiera dokument .docx z katalogu roboczego w przeglądarkowym edytorze Track Changes (oryginał pozostaje 100% read-only).',
+    {
+      filePath: z.string().describe('Ścieżka względna lub bezwzględna wewnątrz sandboxa --workspace'),
+      mode: z.enum(['review', 'draft']).optional().describe('Tryb pracy: review (Track Changes) lub draft'),
+    },
+    MCP_TOOL_ANNOTATIONS.open_document,
+    async (args) => formatMcpToolResult(await callHubTool('open_document', args))
+  );
+
+  server.tool(
+    'inspect_document',
+    'Zwraca ustrukturyzowany snapshot dokumentu z deterministycznymi kotwicami akapitów (p_001) i komórek tabel (tbl_0.r_1.c_2.p_0).',
+    {
+      docId: z.string().optional().describe('ID dokumentu zwrócone przez open_document'),
+      sectionFilter: z.string().optional().describe('Opcjonalny filtr sekcji lub frazy'),
+      includeTables: z.boolean().optional().describe('Czy uwzględnić komórki tabel (domyślnie true)'),
+    },
+    MCP_TOOL_ANNOTATIONS.inspect_document,
+    async (args) => formatMcpToolResult(await callHubTool('inspect_document', args))
+  );
+
+  const verificationSchema = z.object({
+    citation: z.object({
+      kind: z.enum(['ruling', 'act', 'eu', 'interpretation']),
+      text: z.string(),
+      normalized: z.record(z.string(), z.string()).optional(),
+    }),
+    checks: z.array(
+      z.union([
+        z.object({
+          check: z.literal('register'),
+          registry: z.enum(['SAOS', 'ELI', 'SN', 'CBOSA', 'EUR-Lex', 'EUREKA', 'TK']),
+          status: z.enum(['found', 'not_found', 'mismatch', 'not_checkable', 'not_checked', 'not-found']),
+          reason: z.string().optional(),
+          url: z.string().optional(),
+          checked_at: z.string().optional(),
+        }),
+        z.object({
+          check: z.literal('quotation'),
+          status: z.enum(['checked_found', 'not_found', 'not_checked', 'checked-found', 'not-found']),
+          source_url: z.string().optional(),
+          source_sha256: z.string().optional(),
+        }),
+        z.object({
+          check: z.literal('in_force'),
+          status: z.enum(['in_force', 'repealed', 'unknown']),
+          as_of: z.string().optional(),
+        }),
+      ])
+    ),
+    words: z.string(),
+    verifier: z.object({ name: z.string(), version: z.string() }).optional(),
+  }).describe(verificationFlagDescription);
+
+  server.tool(
+    'propose_edit',
+    'Proponuje zmianę zakotwiczoną w trybie Track Changes autora Asystent (newText="" oznacza usunięcie; zakaz podziału akapitu znakiem nowej linii).',
+    {
+      docId: z.string(),
+      anchorId: z.string(),
+      oldText: z.string(),
+      newText: z.string(),
+      occurrence: z.number().int().min(1).optional(),
+      prefix: z.string().optional(),
+      suffix: z.string().optional(),
+      reason: z.string(),
+      legalBasis: z.array(z.string()).optional(),
+      author: z.unknown().optional(),
+      verifications: z.array(verificationSchema).optional(),
+      expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
+    },
+    MCP_TOOL_ANNOTATIONS.propose_edit,
+    async (args) => formatMcpToolResult(await callHubTool('propose_edit', args))
+  );
+
+  server.tool(
+    'propose_insert_paragraph',
+    'Wstawia nowy akapit / klauzulę po wskazanej kotwicy afterAnchorId w trybie Track Changes autora Asystent.',
+    {
+      docId: z.string(),
+      afterAnchorId: z.string(),
+      text: z.string(),
+      style: z.enum(['Normal', 'Heading1', 'Heading2', 'ListParagraph']).optional(),
+      reason: z.string(),
+      legalBasis: z.array(z.string()).optional(),
+      author: z.unknown().optional(),
+      verifications: z.array(verificationSchema).optional(),
+      expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
+    },
+    MCP_TOOL_ANNOTATIONS.propose_insert_paragraph,
+    async (args) => formatMcpToolResult(await callHubTool('propose_insert_paragraph', args))
+  );
+
+  server.tool(
+    'propose_comment',
+    'Dodaje komentarz zakotwiczony na cytacie lub odpowiedź w istniejącym wątku (replyToCommentId) bez modyfikacji treści dokumentu.',
+    {
+      docId: z.string(),
+      anchorId: z.string(),
+      quote: z.string(),
+      body: z.string(),
+      replyToCommentId: z.string().optional(),
+      category: z.enum(['risk', 'question', 'drafting']).optional(),
+      legalBasis: z.array(z.string()).optional(),
+      author: z.unknown().optional(),
+      verifications: z.array(verificationSchema).optional(),
+      expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
+    },
+    MCP_TOOL_ANNOTATIONS.propose_comment,
+    async (args) => formatMcpToolResult(await callHubTool('propose_comment', args))
+  );
+
+  server.tool(
+    'run_legal_audit',
+    `Uruchamia deterministyczny lokalny audyt prawniczy (definicje Wielką Literą, odesłania §, cytowania prawne). ${verificationFlagDescription} Obejmuje również kontrole przed wysłaniem (pre_send: puste pola szablonu, pary mylące, polska typografia, hiperłącza i adresy URL).`,
+    {
+      docId: z.string(),
+      checks: z.array(z.enum(['definitions', 'cross_refs', 'citations', 'pre_send'])).optional(),
+      includeOrphanSpaces: z
+        .boolean()
+        .optional()
+        .describe('Opcjonalnie: włącza zgrupowaną kontrolę brakujących twardych spacji po jednoliterowych wyrazach (a, i, o, u, w, z); domyślnie false.'),
+    },
+    MCP_TOOL_ANNOTATIONS.run_legal_audit,
+    async (args) => formatMcpToolResult(await callHubTool('run_legal_audit', args))
+  );
+
+  server.tool(
+    'apply_typography',
+    'Stosuje polskie reguły typograficzne (twarde spacje, „…”, półpauzy). Zablokowane dla całego dokumentu w trybie Track Changes.',
+    {
+      docId: z.string(),
+      scope: z.enum(['new_changes_only', 'full_clean_no_track_changes']),
+    },
+    MCP_TOOL_ANNOTATIONS.apply_typography,
+    async (args) => formatMcpToolResult(await callHubTool('apply_typography', args))
+  );
+
+  server.tool(
+    'save_working_copy',
+    'Wymusza natychmiastowy zapis kopii roboczej .asystent.docx i metadanych .asystent.session.json bez nadpisywania oryginału.',
+    {
+      docId: z.string(),
+    },
+    MCP_TOOL_ANNOTATIONS.save_working_copy,
+    async (args) => formatMcpToolResult(await callHubTool('save_working_copy', args))
+  );
+
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+main().catch((err) => {
+  console.error('[lex-docx-mcp] Błąd krytyczny:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

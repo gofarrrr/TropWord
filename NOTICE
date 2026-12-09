@@ -1,0 +1,12 @@
+TropWord
+Copyright 2026 TropWord contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This software includes third-party open-source components, WebAssembly modules,
+and fonts. Full attribution, license texts, and dual-license selections
+(including MIT for jszip, Apache-2.0 for dompurify, Apache-2.0 for @stll/*
+packages with original Eigenpal docx-editor MIT notice, MIT for docxodus, and
+SIL Open Font License 1.1 for bundled fonts) are documented in:
+
+  THIRD-PARTY-NOTICES.md

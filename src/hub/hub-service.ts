@@ -1,0 +1,4763 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import JSZip from 'jszip';
+import { assertWellFormedDocxXml } from './docx-validation';
+import { isCleanExportBlockedByChange } from '../core/types';
+import type {
+  ApplyResult,
+  AuditCheckType,
+  CitationVerification,
+  CommentThread,
+  CompareWorkspaceOptions,
+  CompareWorkspaceResult,
+  DocumentModel,
+  DocumentSnapshot,
+  ExportMode,
+  ExportOptions,
+  ExportPdfOptions,
+  ExportPdfResult,
+  ExportResult,
+  ExternalChangeNotice,
+  ExternalWorkingCopyWarning,
+  LawyerDecisionRecord,
+  LegalAuditReport,
+  OpenChangesPerSide,
+  OpenChangesPolicy,
+  PdfMissingFont,
+  ProposeCommentInput,
+  ProposeEditInput,
+  ProposeInsertParagraphInput,
+  RedlineFileSummary,
+  RedlinePreviewData,
+  SaveCopyResult,
+  SessionLogEntry,
+  TypographyScope,
+  WorkMode,
+  WorkspaceFileSummary,
+  ZipLeakAudit,
+} from '../core/types';
+import {
+  collectForeignElements,
+  describeForeignInvariantViolation,
+  type OperationEdit,
+  ForeignInvariantError,
+  readForeignPackageParts,
+  TYPOGRAPHY_SUBSTITUTIONS,
+} from '../core/foreign-invariant';
+import {
+  findXmlIllegalCharacter,
+  validateInsertParagraph,
+  validateProposeComment,
+  validateProposeEdit,
+} from '../core/anchor-validator';
+import { engineFromEnvironment, openEngineSession } from '../core/engine-registry';
+import { FOLIO_STORY_RESOLUTION_MESSAGE, FolioEngineSession } from '../core/folio-engine-session';
+import type { EngineKind, EngineOpenMeta, EngineSession, ForeignChangeKey, SessionMetadata, VerifiedBytes } from '../core/engine-session';
+import { exportBytesForClient, roundDateToMinuteIso } from '../core/export-layer';
+import { listFormattingRevisions } from '../core/format-revisions';
+import { commentIdentityRefusal, protectedCommentsRefusal } from './editor-comment-identity';
+import { listStoryAnchors, storyAnchorRefusal } from '../core/story-anchors';
+import { findHiddenText, hiddenTextFingerprint, hiddenTextMessage, hiddenTextPlaces, hiddenTextPreviews, hiddenTextStaleMessage, removeHiddenText } from '../core/hidden-text';
+import { detectMissingPdfFonts } from '../core/pdf-fonts';
+import { countAssistantComments, excludeAssistantComments, listAssistantThreads, listCommentRecords } from '../core/assistant-comments';
+import { polishCount } from '../core/polish';
+import { assistantExportNameMessage, isAssistantName, normaliseAuthorName } from '../core/author-name';
+import { buildCleanExportAliasHint, detectAuthorAliasWarnings } from '../core/author-aliases';
+
+import {
+  buildInitialVerifications,
+  formatVerificationDisplay,
+  hasOpenVerificationFlag,
+  isVerificationOpen,
+  normalizeCitationVerifications,
+  runLegalAudit,
+} from '../core/legal-audit';
+import { flaggedChangeIds } from '../core/export-gate';
+import { changeFingerprint } from './change-fingerprint';
+import {
+  buildChangeFingerprints,
+  repairChangeReasonsOnExternalEdit,
+  type ChangeContentFingerprint,
+} from './sidecar-repair';
+import { assertCanonicalNamespaces, namespaceBindingWarning } from '../core/namespace-check';
+import { derivedArtifactEnding, isDerivedArtifactName, sanitizeUploadFileName } from './file-names';
+import {
+  COMPARE_WORKER_SHUTDOWN_MESSAGE,
+  runCompareInWorker,
+  terminateCompareWorker,
+} from './compare-runner';
+import {
+  PDF_WORKER_SHUTDOWN_MESSAGE,
+  runPdfExportInWorker,
+  terminatePdfWorker,
+} from './pdf-runner';
+import { withParaIds } from '../core/para-ids';
+import { withHeadingStyles } from '../core/heading-styles';
+import { parseDocxBuffer } from '../core/ooxml-engine';
+import { editorAdapter } from '../core/editor-adapter';
+import { ambiguousSplitMessage, analyzeIdentity, changeIdentities, firstUntrackedDifference, type SplitChange } from './editor-save-identity';
+import {
+  EDITOR_SAVE_PREFIX,
+  agentTargetAnchors,
+  agentTargetParagraphs,
+  anchorsForParaIds,
+  paraIdsByAnchor,
+  anchorsOverlap,
+  describeEditorSaveRefusal,
+  caretParagraphMessage,
+  editingFragmentMessage,
+  externalChange,
+  externalChangeMessage,
+  inspectExternalChange,
+  type ExternalChangeOperation,
+  removedPackageParts,
+  removedPartsMessage,
+  staleRevisionMessage,
+  stampFile,
+  type EditorFlushAck,
+  type EditorFlushGate,
+  type FileStamp,
+  UNKNOWN_EDITING_MESSAGE,
+  untrackedEditMessage,
+} from './editor-sync';
+
+const modelTokens = ['claude-', 'gpt-4', 'gpt-5', 'gemini-'];
+
+/** R4h B4: what happened to the hidden text, as the file that went out shows it (it was checked again after the export was built). */
+function hiddenTextLogSentence(hidden: NonNullable<PreparedExport['hiddenText']>, outputFileName: string): string {
+  if (hidden.action === 'remove') return `Tekst ukryty (liczba miejsc przed eksportem: ${hidden.places}): usunięto z pliku; w pliku wynikowym sprawdzono ponownie, zostało miejsc: ${hidden.remaining} (${outputFileName}).`;
+  if (hidden.remaining === 0) return `Tekst ukryty (liczba miejsc przed eksportem: ${hidden.places}) był tylko w komentarzach, które eksport usunął z pliku; w pliku wynikowym sprawdzono ponownie, nie ma tekstu ukrytego, więc nic nie zachowano (${outputFileName}).`;
+  return `Tekst ukryty: zachowano w pliku na decyzję prawnika ${hidden.remaining} z ${hidden.places} miejsc${hidden.remaining < hidden.places ? ' (reszta była w komentarzach, które eksport usunął)' : ''} (${outputFileName}).`;
+}
+
+interface PreparedExport {
+  targetAuthor: string;
+  buffer: Uint8Array;
+  exportDateMinute: string;
+  authorRemappedCount: number;
+  revisionDateUpdatedCount: number;
+  rsidStrippedCount: number;
+  assistantLeakCount: number;
+  leakAudit: ZipLeakAudit;
+  folioMarkupRemovedCount: number;
+  assistantCommentsExcluded?: number;
+  assistantCommentsIncluded?: number;
+  otherCommentsExcluded?: number;
+  hiddenText?: { action: 'remove' | 'keep'; places: number; remaining: number };
+  /** Clean: the changes with an open verification flag that this export accepts (the lawyer confirmed them). */
+  flaggedChanges: Array<{ changeId: string; author: string }>;
+  /** Clean: the changes without a flag that this export accepts (R4g D8). */
+  ordinaryChanges: Array<{ changeId: string; author: string }>;
+}
+
+function validateExportOptions(options: unknown): ExportOptions {
+  if (options === undefined || options === null) return {};
+  if (typeof options !== 'object' || Array.isArray(options)) throw new Error('Opcje eksportu muszą być obiektem.');
+  const { assistantComments, includeAssistantCommentIds, includeAssistantCommentFingerprints, hiddenText, confirmFlaggedAcceptance, confirmedChangeIds, confirmedDocRevision, confirmedFingerprints, overwrite } = options as Record<string, unknown>;
+  if (includeAssistantCommentIds !== undefined && (!Array.isArray(includeAssistantCommentIds) || includeAssistantCommentIds.some((id) => typeof id !== 'string'))) {
+    throw new Error('Pole includeAssistantCommentIds eksportu musi być listą identyfikatorów komentarzy (tekst).');
+  }
+  if (includeAssistantCommentFingerprints !== undefined && (includeAssistantCommentFingerprints === null || typeof includeAssistantCommentFingerprints !== 'object' || Array.isArray(includeAssistantCommentFingerprints) ||
+      Object.values(includeAssistantCommentFingerprints).some((fingerprint) => typeof fingerprint !== 'string'))) {
+    throw new Error('Pole includeAssistantCommentFingerprints eksportu musi być obiektem: identyfikator wątku i odcisk jego treści (tekst).');
+  }
+  if (hiddenText !== undefined && (hiddenText === null || typeof hiddenText !== 'object' || Array.isArray(hiddenText) ||
+      !['remove', 'keep'].includes((hiddenText as Record<string, unknown>).action as string) || typeof (hiddenText as Record<string, unknown>).fingerprint !== 'string')) {
+    throw new Error('Pole hiddenText eksportu musi być obiektem z polami action (remove lub keep) i fingerprint (tekst).');
+  }
+  if (includeAssistantCommentIds !== undefined && assistantComments !== undefined) {
+    throw new Error('Wybierz albo pole assistantComments, albo pole includeAssistantCommentIds eksportu; oba naraz są sprzeczne.');
+  }
+  if (assistantComments !== undefined && assistantComments !== 'include' && assistantComments !== 'exclude') {
+    throw new Error('Pole assistantComments eksportu musi mieć wartość include lub exclude.');
+  }
+  if (confirmFlaggedAcceptance !== undefined && typeof confirmFlaggedAcceptance !== 'boolean') {
+    throw new Error('Pole confirmFlaggedAcceptance eksportu musi być wartością logiczną (true lub false).');
+  }
+  if (confirmedChangeIds !== undefined && (!Array.isArray(confirmedChangeIds) || confirmedChangeIds.some((id) => typeof id !== 'string'))) {
+    throw new Error('Pole confirmedChangeIds eksportu musi być listą identyfikatorów zmian (tekst).');
+  }
+  if (confirmedDocRevision !== undefined && !Number.isInteger(confirmedDocRevision)) {
+    throw new Error('Pole confirmedDocRevision eksportu musi być liczbą całkowitą (numer wersji dokumentu).');
+  }
+  if (confirmedFingerprints !== undefined && (confirmedFingerprints === null || typeof confirmedFingerprints !== 'object' || Array.isArray(confirmedFingerprints) ||
+      Object.values(confirmedFingerprints).some((fingerprint) => typeof fingerprint !== 'string'))) {
+    throw new Error('Pole confirmedFingerprints eksportu musi być obiektem: identyfikator zmiany i odcisk jej treści (tekst).');
+  }
+  if (overwrite !== undefined && typeof overwrite !== 'boolean') {
+    throw new Error('Pole overwrite eksportu musi być wartością logiczną (true lub false).');
+  }
+  return {
+    assistantComments,
+    includeAssistantCommentIds: includeAssistantCommentIds as string[] | undefined,
+    includeAssistantCommentFingerprints: includeAssistantCommentFingerprints as Record<string, string> | undefined,
+    hiddenText: hiddenText as ExportOptions['hiddenText'],
+    confirmFlaggedAcceptance,
+    confirmedChangeIds: confirmedChangeIds as string[] | undefined,
+    confirmedDocRevision: confirmedDocRevision as number | undefined,
+    confirmedFingerprints: confirmedFingerprints as Record<string, string> | undefined,
+    overwrite,
+  };
+}
+
+/** DEC-04: the sentence of the refusal; its numbers are what the hub counted in the document. */
+function flaggedAcceptanceMessage(changes: ReadonlyArray<{ verifications?: CitationVerification[]; detectedCitations?: string[] }>): string {
+  const places = changes.reduce((sum, change) => {
+    const count = change.verifications?.length
+      ? change.verifications.filter(isVerificationOpen).length
+      : buildInitialVerifications(change.detectedCitations ?? []).length;
+    return sum + (count > 0 ? count : 1);
+  }, 0);
+  return `Eksport czysty (.final.docx) przyjąłby zmiany oznaczone jako „do sprawdzenia” (liczba zmian: ${changes.length}, liczba miejsc do sprawdzenia: ${places}). Potwierdź ich sprawdzenie w oknie eksportu albo rozstrzygnij je pojedynczo przed eksportem.`;
+}
+
+const threadFingerprintsMissingMessage = 'Wybór wątków komentarzy nie zawiera odcisków ich treści (pole includeAssistantCommentFingerprints). Otwórz okno eksportu i wybierz wątki jeszcze raz.';
+const threadChangedMessage = (id: string): string => `Wątek komentarzy zmienił się po wyborze (identyfikator ${id}): treść lub autorzy komentarzy są inni niż wtedy, gdy go wybrano (sprawdzono odcisk treści wątku). Otwórz okno eksportu i wybierz jeszcze raz.`;
+const needsFolioMessage = (what: string): string => `${what} jest dostępne tylko w silniku folio: silnik ooxml zapisuje komentarze bez trwałego identyfikatora akapitu (w14:paraId), więc po zapisie nie da się ich pewnie rozpoznać. Uruchom LexDocx z silnikiem folio (LEXDOCX_ENGINE=folio); nic się nie zmieniło.`;
+const internalMarkLostMessage = (previews: readonly string[]): string => `Komentarz oznaczony jako wewnętrzny nie został odnaleziony w pliku (liczba takich komentarzy: ${previews.length}; początek: ${previews.map((preview) => `„${preview || '(bez tekstu)'}”`).join(', ')}). Po przenumerowaniu lub zmianie tekstu nie da się go jednoznacznie odróżnić od innych komentarzy, więc nie przeniosłem oznaczenia na żaden inny komentarz. Zdejmij stare oznaczenie (pole lostInternalMarks w snapshocie, ten sam identyfikator w setCommentInternal z internal: false) i oznacz ten komentarz ponownie; do tego czasu eksport ze zmianami jest zablokowany, żeby komentarz nie trafił do drugiej strony.`;
+
+const confirmationWithoutIdsMessage = 'Potwierdzenie nie wskazuje zmian do sprawdzenia ani wersji dokumentu. Otwórz okno eksportu i potwierdź jeszcze raz.';
+
+/** R4b: every number is what the hub counted when it compared the confirmation with the document. */
+function flaggedConfirmationStaleMessage(confirmed: number, now: number, unconfirmed: number, confirmedRevision: number, currentRevision: number): string {
+  return `Dokument zmienił się po potwierdzeniu: potwierdzone zmiany do sprawdzenia: ${confirmed}, zmiany do sprawdzenia teraz: ${now}, w tym niepotwierdzone: ${unconfirmed}; wersja potwierdzona: ${confirmedRevision}, bieżąca: ${currentRevision}. Otwórz okno eksportu ponownie i potwierdź jeszcze raz.`;
+}
+
+const confirmationWithoutFingerprintsMessage = 'Potwierdzenie nie wskazuje treści zmian do sprawdzenia. Otwórz okno eksportu i potwierdź jeszcze raz.';
+
+/** R4c: the number is how many flagged changes have another content than the one the lawyer confirmed. */
+function flaggedContentChangedMessage(changed: number): string {
+  return `Treść zmian do sprawdzenia zmieniła się po potwierdzeniu (liczba zmian ze zmienioną treścią: ${changed}). Otwórz okno eksportu ponownie i potwierdź jeszcze raz.`;
+}
+
+interface ExportInfo {
+  redline: string[];
+  /** Redline with the assistant's comments left in; only when there are such comments. */
+  redlineWithComments?: string[];
+  clean: string[];
+  assistantComments: number;
+  /** R4g B4: the hidden text of the package; its sentence is in the three lists above. */
+  hiddenText?: NonNullable<DocumentSnapshot['hiddenText']>;
+  /** R-PDF-F (additive): fonts used in the document that are not among the 8 bundled @stll/folio-fonts families. */
+  missingFonts?: PdfMissingFont[];
+}
+
+interface PersistedSessionSidecar {
+  docId: string;
+  fileName: string;
+  originalSha256: string;
+  /** R-WC2 (additive): SHA-256 of X.asystent.docx as last written by the hub. Absent in older sidecars. */
+  workingSha256?: string;
+  docRevision: number;
+  mode: WorkMode;
+  savedAt: string;
+  changeReasons: SessionMetadata['changeReasons'];
+  /** R-WC2 (additive): content descriptors for changes in changeReasons, for safe re-pairing after external w:id renumbering. */
+  changeFingerprints?: Record<string, ChangeContentFingerprint>;
+  commentMeta: SessionMetadata['commentMeta'];
+  /** Lawyer decision journal (Trop dziennik.jsonl equivalent) */
+  decisions: LawyerDecisionRecord[];
+  log: SessionLogEntry[];
+  /** R4g B5 (additive): comments of the lawyer marked internal; the marker lives here, never in the docx. */
+  internalComments?: InternalCommentMark[];
+  /** R4h A (additive): the identities of the comments (see CommentIdentity). */
+  commentIdentities?: CommentIdentity[];
+  /** R-WC5 (G4, additive): author aliases explicitly confirmed by the lawyer as their own for this document. Absent when empty. */
+  confirmedAuthorAliases?: string[];
+}
+
+/**
+ * A comment of the lawyer kept out of the exports, by the identity the hub gave it (R4h A): `commentId` is a stable id of the
+ * hub (`cm_…`), not the number of the comment in the package, which the window renumbers and which can be used again.
+ */
+interface InternalCommentMark {
+  commentId: string;
+}
+
+/**
+ * R4h A: what the hub knows about one comment besides its package number. The identity follows the comment through saves, the
+ * renumbering by the window and a restart: first by its durable id (when the package has one), then by number, author and text,
+ * then by author and text alone. A comment that none of these finds again is lost, never guessed.
+ */
+interface CommentIdentity {
+  id: string;
+  wid: string;
+  author: string;
+  textHash: string;
+  durableId?: string;
+  /** The first 60 characters of the text, to name the comment to the lawyer. */
+  preview?: string;
+  /** The usable w14:paraIds of the comment (unique in the package, below 0x80000000); a thread is linked by them, not by w:id. */
+  paraIds?: string[];
+}
+
+export interface HubEvent {
+  type: 'doc:state' | 'audit:report' | 'session:log' | 'clients:count' | 'doc:revision' | 'editor:flush' | 'editor:release' | 'doc:external_change';
+  docId?: string;
+  payload: unknown;
+}
+
+/**
+ * Atomic file write: write to temp file in same directory -> fsync -> renameSync.
+ * Prevents truncated or half-written files on crash/power loss (PRD review pkt 10b).
+ */
+const leakPositionLabel = {
+  author: 'w danych autora zmiany, twórcy pliku albo autora ostatniej zmiany pliku',
+  style: 'w nazwie stylu',
+  text: 'w tekście',
+  metadata: 'w pozostałych danych pliku, poza autorem zmiany, twórcą pliku, autorem ostatniej zmiany pliku, nazwą stylu i tekstem',
+  tool: 'w znacznikach narzędzia edycji',
+};
+
+/**
+ * One refusal sentence per leak. A leak with forbiddenOccurrences is an identity attribute that
+ * folds to the assistant name (any case, invisible characters, character codes); it is named as
+ * such, with its own count, because the count of the visible string may well be zero.
+ */
+export function describeLeak(
+  { file, pattern, positionClass, exportCount, originalCount, forbiddenOccurrences }: ZipLeakAudit['leaks'][number],
+  docId: string,
+  modelTokens: readonly string[],
+): string {
+  if (positionClass === 'tool') {
+    return `${file} — ślad narzędzia edycji (przestrzeń nazw „${pattern}…”), liczba wystąpień w eksporcie: ${exportCount}.`;
+  }
+  const category = pattern === 'Asystent' ? 'ciąg „Asystent”'
+    : modelTokens.includes(pattern) ? `identyfikator modelu „${pattern}”`
+    : pattern === docId ? 'identyfikator dokumentu'
+    : 'ścieżka katalogu roboczego';
+  const identity = forbiddenOccurrences > 0
+    ? `${file} — atrybut author, initials lub userId o wartości „${pattern}” (także w zapisie z innymi wielkimi literami, znakami niewidocznymi lub kodami znaków), liczba takich atrybutów w eksporcie: ${forbiddenOccurrences}.`
+    : '';
+  const counted = exportCount > originalCount || !identity
+    ? `${file} — ${category} ${leakPositionLabel[positionClass]}, liczba wystąpień w eksporcie: ${exportCount}, liczba wystąpień w otwartym oryginale: ${originalCount}.`
+    : '';
+  return [identity, counted].filter(Boolean).join(' ');
+}
+
+function unreadableFile(file: string, cause: unknown): Error {
+  return new Error(`Pliku „${path.basename(file)}” nie udało się odczytać i nie został nadpisany.`, { cause });
+}
+
+function readSessionSidecar(file: string): PersistedSessionSidecar | undefined {
+  if (!fs.existsSync(file)) return undefined;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8')) as PersistedSessionSidecar;
+    if (
+      !data || typeof data.fileName !== 'string' || typeof data.docRevision !== 'number' ||
+      (data.mode !== 'review' && data.mode !== 'draft') ||
+      (data.workingSha256 !== undefined && typeof data.workingSha256 !== 'string') ||
+      (data.confirmedAuthorAliases !== undefined &&
+        (!Array.isArray(data.confirmedAuthorAliases) || !data.confirmedAuthorAliases.every((a) => typeof a === 'string'))) ||
+      (data.decisions !== undefined && !Array.isArray(data.decisions)) ||
+      (data.log !== undefined && !Array.isArray(data.log))
+    ) {
+      throw new TypeError('Invalid session sidecar');
+    }
+    return data;
+  } catch (error) {
+    throw unreadableFile(file, error);
+  }
+}
+
+export function writeFileAtomicSync(targetPath: string, data: Uint8Array | string): void {
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+  const fd = fs.openSync(tmpPath, 'w', 0o600);
+  let closed = false;
+  try {
+    if (typeof data === 'string') {
+      fs.writeSync(fd, data, 0, 'utf8');
+    } else {
+      fs.writeSync(fd, data, 0, data.byteLength, 0);
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    closed = true;
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    if (!closed) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close failure
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+/** PROP-09 for author names: the name goes into w:author and docProps, so an XML-illegal character is refused up front. */
+export function authorIllegalCharacterMessage(code: string): string {
+  return `Nazwisko autora zawiera znak niedozwolony w XML (${code}), którego Word nie zapisze. Usuń ten znak z nazwiska.`;
+}
+
+/**
+ * R2f (item 3): the place and length change of an untracked edit, counted like the guard counts a marker's offset —
+ * visible characters apart from tabs and breaks (a tab or a line break in the new text becomes w:tab / w:br).
+ */
+function editOf(anchorId: string, start: number, end: number, newText: string): OperationEdit {
+  const oneCharDelta = (newText.match(/[\t\n]/g) ?? []).length;
+  return { anchorId, start, end, delta: newText.length - oneCharDelta - (end - start), oneCharDelta };
+}
+
+/** R4k: the download link of an export that a newer export or a change of the document has replaced (HTTP 410). */
+/** R3p B3a: what an agent operation carries from the window's flush to the document queue (see editingRefusal). */
+interface EditorFlushGuard {
+  flushId?: string;
+  ack?: EditorFlushAck;
+}
+
+export class ExportLinkGoneError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ExportLinkGoneError';
+  }
+}
+
+export class RedlinePreviewNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RedlinePreviewNotFoundError';
+  }
+}
+
+/** R-WC1: an external change to X.docx or X.asystent.docx refused a save, export, or reset. Extends ForeignInvariantError so commitSession / save_working_copy keep returning a structured refusal. */
+export class ExternalChangeError extends ForeignInvariantError {
+  readonly code = 'external_change' as const;
+  readonly info: ExternalChangeNotice;
+  constructor(info: ExternalChangeNotice) {
+    super(info.message);
+    this.name = 'ExternalChangeError';
+    this.info = info;
+  }
+}
+
+/** R-WC4: X.klient.docx or X.final.docx already exists and was not written unchanged by this hub session; requires overwrite: true. */
+export class ExportOutputExistsError extends Error {
+  readonly code = 'output_exists' as const;
+  readonly outputFileName: string;
+  constructor(outputFileName: string, message: string) {
+    super(message);
+    this.name = 'ExportOutputExistsError';
+    this.outputFileName = outputFileName;
+  }
+}
+
+/** R-WC1: reloadDocument would discard unsaved or diverged Assistant changes in memory; requires confirm: true. */
+export class ReloadConfirmationRequiredError extends Error {
+  readonly code = 'reload_confirmation_required' as const;
+  readonly assistantChangesCount: number;
+  readonly assistantCommentsCount: number;
+  readonly dirtyParagraphsCount: number;
+  constructor(
+    message: string,
+    counts: { assistantChangesCount: number; assistantCommentsCount: number; dirtyParagraphsCount: number },
+  ) {
+    super(message);
+    this.name = 'ReloadConfirmationRequiredError';
+    this.assistantChangesCount = counts.assistantChangesCount;
+    this.assistantCommentsCount = counts.assistantCommentsCount;
+    this.dirtyParagraphsCount = counts.dirtyParagraphsCount;
+  }
+}
+
+/** R-WC1: reloadDocument called with an unknown docId (HTTP 404). */
+export class DocumentNotFoundError extends Error {
+  readonly code = 'document_not_found' as const;
+  constructor(docId: string) {
+    super(`Nie znaleziono dokumentu ${docId}`);
+    this.name = 'DocumentNotFoundError';
+  }
+}
+
+/** The changeIds among `ids` that carry this w:id (folio: chg_<w:id>; the old engine: chg_<hash>_<w:id>). */
+const idsForWid = (ids: readonly string[], wid: string | undefined) =>
+  wid === undefined ? [] : ids.filter((id) => id === `chg_${wid}` || id.endsWith(`_${wid}`));
+
+type ListedChange = { changeId: string; author: string; newText: string };
+
+/**
+ * R3l: the metadata of each split change, for the changeIds of its parts; null when it is not unique (the save is then
+ * refused: the verification flag is never lost by a guess). The split change is found by its w:id (folio keeps it);
+ * otherwise (the old engine's changeIds are not w:ids; a replacement is listed under one changeId) by being the only
+ * change of that author with that inserted text whose changeId is gone after the save, or else the only one at all.
+ */
+export function carrySplitMetadata<M>(
+  splits: readonly SplitChange[],
+  before: readonly ListedChange[],
+  after: readonly ListedChange[],
+  meta: Readonly<Record<string, M>>,
+): Record<string, M> | null {
+  const out: Record<string, M> = {};
+  const beforeIds = before.map((change) => change.changeId);
+  const afterIds = new Set(after.map((change) => change.changeId));
+  for (const split of splits) {
+    const originalIds = idsForWid(beforeIds, split.originalId);
+    let sources = originalIds.filter((id) => meta[id] !== undefined);
+    if (originalIds.length === 0) {
+      // R3m-4: found by text, the split change must be the only candidate. When several changes of that author have
+      // that text and any of them carries metadata, which one was split is unknown: refuse rather than give one
+      // change another's reason (an imported change without a reason next to a proposal with the same text).
+      const text = split.partTexts.join('');
+      // Whether a candidate is still listed after the save says nothing: a replacement stays listed under its
+      // deletion's changeId, and the old engine renumbers untouched changes.
+      const candidates = before.filter((change) => change.author === split.author && change.newText === text);
+      sources = candidates.map((change) => change.changeId).filter((id) => meta[id] !== undefined);
+      if (candidates.length > 1 && sources.length > 0) return null;
+    }
+    if (sources.length > 1) return null;
+    if (sources.length === 0) continue; // a change without metadata (e.g. from an imported file): nothing to keep
+    const data = meta[sources[0]];
+    const parts: string[] = [];
+    for (const wid of split.partIds) {
+      const targets = idsForWid([...afterIds], wid);
+      if (targets.length > 1) return null;
+      if (targets.length === 1) parts.push(targets[0]);
+    }
+    // R3l item 4: the proposal's decision record names its revisions (kind and text) and changes; the split insertion
+    // is now its parts, so the record says so, and every change of the proposal carries the same record (a part can
+    // be accepted or rejected, with the rest of the proposal, against what was recorded).
+    const record = data as M & { proposalRevisions?: Array<{ kind: string; text: string }>; proposalChangeIds?: string[] };
+    let updated: M = data;
+    if (record && typeof record === 'object' && (record.proposalRevisions || record.proposalChangeIds)) {
+      const whole = split.partTexts.join('');
+      const revisions = [...(record.proposalRevisions ?? [])];
+      const at = revisions.findIndex((revision) => revision.kind === 'insertion' && revision.text === whole);
+      if (at !== -1) revisions.splice(at, 1, ...split.partTexts.map((text) => ({ kind: 'insertion', text })));
+      updated = {
+        ...record,
+        ...(record.proposalRevisions ? { proposalRevisions: revisions } : {}),
+        ...(record.proposalChangeIds ? { proposalChangeIds: [...new Set([...record.proposalChangeIds, ...parts])] } : {}),
+      };
+      for (const id of [sources[0], ...(record.proposalChangeIds ?? [])]) if (afterIds.has(id)) out[id] = updated;
+    }
+    for (const id of parts) out[id] = updated;
+  }
+  return out;
+}
+
+export const PDF_HUB_SENTENCES = {
+  missingDocId: 'Wskaż otwarty dokument (docId), dla którego ma zostać zapisany plik PDF.',
+  invalidWarningConfirmation:
+    'Pole warningConfirmation eksportu PDF musi być obiektem z polami fingerprint, docId, cleanContentSha256 (tekst) i docRevision (liczba całkowita).',
+  staleDocId:
+    'Potwierdzenie ostrzeżeń PDF dotyczy innego dokumentu. Sprawdź ostrzeżenia tego dokumentu i potwierdź ponownie.',
+  staleRevision: (confirmed: number, current: number) =>
+    `Dokument zmienił się po potwierdzeniu ostrzeżeń PDF (wersja potwierdzona: ${confirmed}, bieżąca: ${current}). Sprawdź ostrzeżenia i potwierdź ponownie.`,
+  staleCleanContent:
+    'Treść czystej wersji dokumentu zmieniła się po potwierdzeniu ostrzeżeń PDF. Sprawdź aktualne ostrzeżenia i potwierdź ponownie.',
+  invalidExportMode: 'Pole mode eksportu musi mieć wartość clean, redline lub pdf.',
+} as const;
+
+/**
+ * Deterministic SHA-256 of the clean `.docx` package contents (sorted entry paths + uncompressed
+ * bytes, ignoring volatile ZIP entry mtimes and `docProps/core.xml` `dcterms:modified`).
+ */
+async function hashCleanDocxPackage(docxBytes: Uint8Array | Buffer): Promise<string> {
+  const zip = await JSZip.loadAsync(docxBytes);
+  const hash = crypto.createHash('sha256');
+  const names = Object.keys(zip.files)
+    .filter((n) => !zip.files[n].dir)
+    .sort();
+  for (const name of names) {
+    let bytes = await zip.file(name)!.async('nodebuffer');
+    if (name === 'docProps/core.xml') {
+      const normalized = bytes
+        .toString('utf8')
+        .replace(/<dcterms:modified\b[^>]*>[\s\S]*?<\/dcterms:modified>/g, '<dcterms:modified/>');
+      bytes = Buffer.from(normalized, 'utf8');
+    }
+    hash.update(name, 'utf8');
+    hash.update('\0');
+    hash.update(String(bytes.byteLength), 'ascii');
+    hash.update('\0');
+    hash.update(bytes);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+export class LexDocxHubService {
+  readonly workspaceDir: string;
+  readonly realWorkspaceDir: string;
+  readonly defaultAuthor: string;
+  private readonly authorConfigured: boolean;
+  readonly engine: EngineKind;
+  private sessions = new Map<string, EngineSession>();
+  /** EKS-08: the trial export behind the lists of blockers, kept for the revision it was made for. */
+  private exportInfoCache = new WeakMap<
+    EngineSession,
+    {
+      revision: number;
+      info: ExportInfo;
+      prepared?: Partial<Record<ExportMode, {
+        sourceBytes: Uint8Array;
+        originalBytes: Buffer | undefined;
+        targetAuthor: string;
+        minute: string;
+        ownKey: string;
+        aliasesKey: string;
+        internalKey: string;
+        hasHiddenText: boolean;
+        prepared: PreparedExport;
+      }>>;
+    }
+  >();
+  /** R3l: per document, the revision made by the last window save and the SHA-256 of the bytes the window sent. */
+  private savedFrom = new Map<string, { revision: number; sha256: string }>();
+  private originalBytes = new Map<string, Buffer>();
+  private audits = new Map<string, LegalAuditReport>();
+  private logs = new Map<string, SessionLogEntry[]>();
+  private decisions = new Map<string, LawyerDecisionRecord[]>();
+  private internalComments = new Map<string, InternalCommentMark[]>();
+  /** R4k: the export that the download link of a document and mode points to: its id (sha256 of the file) and the revision it was made for. */
+  private latestExports = new Map<string, { exportId: string; sha256: string; docRevision: number }>();
+  /** R6c-B: tracks the clean-export decision signature (docRevision + accepted changeIds) already logged per docId so .final.pdf does not duplicate decisions already logged by .final.docx. */
+  private loggedCleanDecisionKey = new Map<string, string>();
+  private exportSequence = 0;
+  /** R6b: generated redline files registered for download by compareId. */
+  private redlineDownloads = new Map<string, { outputPath: string; fileName: string; sha256: string }>();
+  private latestCompareByPath = new Map<string, string>();
+  private compareSequence = 0;
+  private closed = false;
+  private identities = new Map<string, CommentIdentity[]>();
+  private foundIdentities = new Map<string, Set<string>>();
+  /** R4g D10: the namespace sentence per document, read when the document was opened (the file the window works on keeps its prefixes). */
+  private namespaceWarnings = new Map<string, string>();
+  /** R-WC2: SHA-256 of X.asystent.docx last written by the hub (or matched on open), persisted into X.asystent.session.json. */
+  private workingSidecarSha256 = new Map<string, string>();
+  /** R-WC2: Polish warning surfaced when X.asystent.docx differed from sidecar workingSha256 on load/reload. */
+  private externalWorkingCopyWarnings = new Map<string, ExternalWorkingCopyWarning>();
+  /** R-WC5 (G4): per-document author aliases explicitly confirmed by the lawyer as their own, persisted in X.asystent.session.json. */
+  private confirmedAuthorAliases = new Map<string, string[]>();
+  private docQueues = new Map<string, Promise<unknown>>();
+  private activeDocId: string | null = null;
+  private listeners = new Set<(event: HubEvent) => void>();
+  /** R3 / A4: size, mtime and sha256 of the original and the working copy at the hub's last read or write. */
+  private fileStamps = new Map<string, { original: FileStamp | null; working: FileStamp | null }>();
+  /** R-WC3 (G2): passive directory watchers (ref-counted by open docIds), debounce timers and dedup keys. */
+  private readonly watchDebounceMs: number;
+  private readonly enableDiskWatch: boolean;
+  private dirWatchers = new Map<string, { watcher: fs.FSWatcher; docIds: Set<string> }>();
+  private watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private lastEmittedExternalKey = new Map<string, string>();
+  /** R-WC4: size, mtime and sha256 of each .klient.docx / .final.docx written by this hub session, keyed by outputPath. */
+  private exportStamps = new Map<string, FileStamp>();
+  /** R3: asks the editing windows of a document to save before an agent's operation (set by the server). */
+  private editorFlushGate: EditorFlushGate | null = null;
+  /** R3: the last flush wait per document, for measurements and the log. */
+  readonly lastFlush = new Map<string, EditorFlushAck>();
+
+  constructor(
+    workspaceDir: string,
+    defaultAuthor = 'r.pr. Jan Kowalski',
+    engine: EngineKind = engineFromEnvironment(),
+    options: { watchDebounceMs?: number; enableDiskWatch?: boolean } = {},
+  ) {
+    this.engine = engine;
+    this.watchDebounceMs =
+      typeof options.watchDebounceMs === 'number' && Number.isFinite(options.watchDebounceMs) && options.watchDebounceMs >= 0
+        ? options.watchDebounceMs
+        : 300;
+    this.enableDiskWatch = options.enableDiskWatch !== false;
+    this.workspaceDir = path.resolve(workspaceDir);
+    fs.mkdirSync(this.workspaceDir, { recursive: true });
+    this.realWorkspaceDir = fs.realpathSync(this.workspaceDir);
+    this.authorConfigured = defaultAuthor.trim().length > 0;
+    this.defaultAuthor = defaultAuthor.trim() || 'Radca Prawny';
+    const illegal = findXmlIllegalCharacter(this.defaultAuthor);
+    if (illegal) throw new Error(authorIllegalCharacterMessage(illegal));
+  }
+
+  /** R6b-B / R6c / R-WC3: marks the hub closed so no in-flight compare/PDF/watch runs after shutdown, closes watchers and terminates workers. */
+  async close(): Promise<void> {
+    this.closed = true;
+    for (const timer of this.watchTimers.values()) clearTimeout(timer);
+    this.watchTimers.clear();
+    for (const entry of this.dirWatchers.values()) {
+      try {
+        entry.watcher.close();
+      } catch {
+        // Ignore watcher close error on shutdown
+      }
+    }
+    this.dirWatchers.clear();
+    await Promise.all([terminateCompareWorker(), terminatePdfWorker()]);
+  }
+
+  /**
+   * R6b-B B1: constructs a derived output path `<realDir>/<stem><suffix>` WITHOUT resolving any symlink on the
+   * output filename itself, verifying that `<realDir>` stays inside `this.realWorkspaceDir`.
+   */
+  private resolveDerivedOutputPath(realOriginalPath: string, suffix: string): string {
+    const realDir = fs.realpathSync(path.dirname(realOriginalPath));
+    if (realDir !== this.realWorkspaceDir && !realDir.startsWith(this.realWorkspaceDir + path.sep)) {
+      throw new Error('Odmowa dostępu: katalog docelowy wykracza poza sandbox.');
+    }
+    const ext = path.extname(realOriginalPath);
+    const stem = path.basename(realOriginalPath, ext);
+    return path.join(realDir, `${stem}${suffix}`);
+  }
+
+  /**
+   * R6b-B B1: checks a derived output path via lstatSync (never following symlinks).
+   * Refuses if the target already exists as a symlink or any non-regular file (e.g. a directory).
+   */
+  private checkDerivedOutputTarget(outputPath: string): { exists: boolean; refusal?: string } {
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(outputPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return { exists: false };
+      return {
+        exists: false,
+        refusal: `Nie można sprawdzić pliku wynikowego „${path.basename(outputPath)}”; nic nie zapisano.`,
+      };
+    }
+    const fileName = path.basename(outputPath);
+    if (stat.isSymbolicLink()) {
+      return {
+        exists: true,
+        refusal: `Odmowa zapisu: „${fileName}” jest dowiązaniem symbolicznym; nie zapisano pliku wynikowego, aby nie nadpisać innego pliku. Usuń lub zmień nazwę tego dowiązania.`,
+      };
+    }
+    if (!stat.isFile()) {
+      return {
+        exists: true,
+        refusal: `Odmowa zapisu: „${fileName}” nie jest zwykłym plikiem (np. jest katalogiem); nie zapisano pliku wynikowego.`,
+      };
+    }
+    return { exists: true };
+  }
+
+  /**
+   * Case files next to X.docx (.asystent.docx, .asystent.session.json, exports) get the same realpath
+   * rule as X.docx: a symlink is accepted only when its target exists inside the workspace.
+   */
+  private assertCaseFileSafe(file: string): void {
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(file);
+    } catch {
+      return;
+    }
+    if (!stat.isSymbolicLink()) return;
+    let real: string | undefined;
+    try {
+      real = fs.realpathSync(file);
+    } catch {
+      real = undefined;
+    }
+    if (real !== undefined && (real === this.realWorkspaceDir || real.startsWith(this.realWorkspaceDir + path.sep))) return;
+    throw new Error(
+      `Odmowa dostępu: plik „${path.basename(file)}” jest dowiązaniem symbolicznym, którego cel leży poza katalogiem roboczym lub nie istnieje ` +
+      '(sprawdzono lstat i realpath); nie odczytano go ani nie zapisano.'
+    );
+  }
+
+  private readSidecar(file: string): PersistedSessionSidecar | undefined {
+    this.assertCaseFileSafe(file);
+    return readSessionSidecar(file);
+  }
+
+  subscribe(listener: (event: HubEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(event: HubEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  /**
+   * Demo/test only (server `--demo`, tests): seeds an EMPTY workspace with synthetic Polish legal .docx
+   * samples (zero client data). Never called on the production path; the sample module is loaded here
+   * on demand so a normal hub does not load it at all.
+   */
+  async ensureSampleContracts(): Promise<void> {
+    const {
+      buildSampleBipContractModel, buildSampleItContractModel, buildSampleNdaContractModel, generateSampleDocxBytes,
+    } = await import('../core/sample-contracts');
+    // Demo seeding builds models without a session; it reads their reasons the way a session would.
+    const { collectSessionMetadata } = await import('../core/ooxml-engine-session');
+    const existing = fs
+      .readdirSync(this.realWorkspaceDir)
+      .filter((f) => f.toLowerCase().endsWith('.docx') && !isDerivedArtifactName(f));
+
+    if (existing.length > 0) return;
+
+    const samples = await generateSampleDocxBytes();
+    for (const sample of samples) {
+      const target = path.join(this.realWorkspaceDir, sample.fileName);
+      if (!fs.existsSync(target)) {
+        fs.writeFileSync(target, sample.bytes);
+      }
+    }
+
+    const seedSidecar = (model: DocumentModel, initialLogs: SessionLogEntry[]) => {
+      const origPath = path.join(this.realWorkspaceDir, model.fileName);
+      if (!fs.existsSync(origPath)) return;
+      model.originalPath = origPath;
+      model.workingPath = this.deriveSidecarPath(origPath, '.asystent.docx');
+      model.sessionPath = this.deriveSidecarPath(origPath, '.asystent.session.json');
+      model.originalSha256 = this.sha256File(origPath);
+      this.writeSessionSidecar(model, collectSessionMetadata(model), initialLogs, []);
+    };
+
+    seedSidecar(buildSampleItContractModel(), [
+      {
+        id: 'log_init_1',
+        timestamp: new Date().toISOString(),
+        tool: 'open_document',
+        status: 'applied',
+        summary:
+          'Załadowano przykładowy projekt umowy z aktywnymi uwagami strony przeciwnej i propozycjami Asystenta.',
+      },
+    ]);
+    seedSidecar(buildSampleNdaContractModel(), []);
+    seedSidecar(buildSampleBipContractModel(), [
+      {
+        id: 'log_init_bip_1',
+        timestamp: new Date().toISOString(),
+        tool: 'open_document',
+        status: 'applied',
+        summary:
+          'Publiczny wzór BIP (bez danych klientów) z automatyczną numeracją Worda (<w:numPr>).',
+      },
+    ]);
+  }
+
+  /**
+   * Strict realpath() sandbox verification (PRD §5).
+   * Blocks path traversal (..) and symlink escapes outside workspaceDir.
+   */
+  resolveSandboxPath(inputPath: string, allowMissingFile = false): string {
+    if (!inputPath || typeof inputPath !== 'string') {
+      throw new Error('Nieprawidłowa ścieżka pliku.');
+    }
+    const candidate = path.isAbsolute(inputPath)
+      ? path.resolve(inputPath)
+      : path.resolve(this.realWorkspaceDir, inputPath);
+
+    if (fs.existsSync(candidate)) {
+      const real = fs.realpathSync(candidate);
+      if (real !== this.realWorkspaceDir && !real.startsWith(this.realWorkspaceDir + path.sep)) {
+        throw new Error('Odmowa dostępu: ścieżka wykracza poza dozwolony katalog roboczy (sandbox).');
+      }
+      return real;
+    }
+
+    if (!allowMissingFile) {
+      throw new Error(`Plik nie istnieje w katalogu roboczym: ${path.basename(inputPath)}`);
+    }
+
+    const parent = path.dirname(candidate);
+    if (!fs.existsSync(parent)) {
+      throw new Error('Katalog docelowy nie istnieje w przestrzeni roboczej.');
+    }
+    const realParent = fs.realpathSync(parent);
+    if (
+      realParent !== this.realWorkspaceDir &&
+      !realParent.startsWith(this.realWorkspaceDir + path.sep)
+    ) {
+      throw new Error('Odmowa dostępu: katalog docelowy wykracza poza sandbox.');
+    }
+    return path.join(realParent, path.basename(candidate));
+  }
+
+  private deriveSidecarPath(originalRealPath: string, suffix: string): string {
+    const dir = path.dirname(originalRealPath);
+    const ext = path.extname(originalRealPath);
+    const stem = path.basename(originalRealPath, ext);
+    return path.join(dir, `${stem}${suffix}`);
+  }
+
+  sha256File(filePath: string): string {
+    const buf = fs.readFileSync(filePath);
+    return crypto.createHash('sha256').update(buf).digest('hex');
+  }
+
+  listWorkspaceFiles(): WorkspaceFileSummary[] {
+    const entries = fs.readdirSync(this.realWorkspaceDir, { withFileTypes: true });
+    const files: WorkspaceFileSummary[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const name = entry.name;
+      if (!name.toLowerCase().endsWith('.docx')) continue;
+      if (isDerivedArtifactName(name)) continue;
+      const full = path.join(this.realWorkspaceDir, name);
+      const stat = fs.statSync(full);
+      const workingPath = this.deriveSidecarPath(full, '.asystent.docx');
+      files.push({
+        fileName: name,
+        relativePath: name,
+        sizeBytes: stat.size,
+        hasWorkingCopy: fs.existsSync(workingPath),
+        modifiedAt: stat.mtime.toISOString(),
+      });
+    }
+    return files.sort((a, b) => a.fileName.localeCompare(b.fileName, 'pl'));
+  }
+
+  /**
+   * R6 (additive): lists `.redline.docx` files in the workspace root for read-only preview.
+   * Never includes symlinks and never mixes redlines into `listWorkspaceFiles()`.
+   */
+  listRedlineFiles(): RedlineFileSummary[] {
+    const entries = fs.readdirSync(this.realWorkspaceDir, { withFileTypes: true });
+    const files: RedlineFileSummary[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const name = entry.name;
+      if (!name.toLowerCase().endsWith('.redline.docx')) continue;
+      const full = path.join(this.realWorkspaceDir, name);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      files.push({
+        fileName: name,
+        relativePath: name,
+        sizeBytes: stat.size,
+        modifiedAt: stat.mtime.toISOString(),
+      });
+    }
+    return files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.fileName.localeCompare(b.fileName, 'pl'));
+  }
+
+  private resolveRedlinePreviewPath(relativePath: string): { fullPath: string; fileName: string; stat: fs.Stats } {
+    if (!relativePath || typeof relativePath !== 'string' || relativePath.includes('\0')) {
+      throw new Error('Wskaż prawidłową nazwę pliku porównania (.redline.docx).');
+    }
+    if (path.isAbsolute(relativePath)) {
+      throw new Error('Odmowa dostępu: ścieżka wykracza poza dozwolony katalog roboczy (sandbox).');
+    }
+    const candidate = path.resolve(this.realWorkspaceDir, relativePath);
+    if (!candidate.startsWith(this.realWorkspaceDir + path.sep)) {
+      throw new Error('Odmowa dostępu: ścieżka wykracza poza dozwolony katalog roboczy (sandbox).');
+    }
+    const fileName = path.basename(candidate);
+    if (!fileName.toLowerCase().endsWith('.redline.docx')) {
+      throw new Error('Podgląd porównania obsługuje wyłącznie pliki zakończone na „.redline.docx”.');
+    }
+    let lstat: fs.Stats;
+    try {
+      lstat = fs.lstatSync(candidate);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new RedlinePreviewNotFoundError(`Nie znaleziono pliku porównania w katalogu roboczym: ${fileName}`);
+      }
+      throw err;
+    }
+    if (lstat.isSymbolicLink()) {
+      throw new Error('Podgląd porównania odrzuca dowiązania symboliczne.');
+    }
+    if (!lstat.isFile()) {
+      throw new Error('Wskazana ścieżka nie jest zwykłym plikiem.');
+    }
+    const real = fs.realpathSync(candidate);
+    if (!real.startsWith(this.realWorkspaceDir + path.sep) || path.dirname(real) !== this.realWorkspaceDir) {
+      throw new Error('Odmowa dostępu: ścieżka wykracza poza dozwolony katalog roboczy (sandbox).');
+    }
+    return { fullPath: real, fileName, stat: lstat };
+  }
+
+  /**
+   * R6: parses a `.redline.docx` file purely in memory for read-only window preview.
+   * Never creates `.asystent.docx` / `.asystent.session.json`, never registers a session, never writes to disk.
+   */
+  async getRedlinePreview(relativePath: string): Promise<RedlinePreviewData> {
+    if (this.closed) throw new Error('Hub LexDocx jest zamknięty; podgląd porównania jest niedostępny.');
+    const { fullPath, fileName, stat } = this.resolveRedlinePreviewPath(relativePath);
+    const rawBytes = fs.readFileSync(fullPath);
+    try {
+      await assertWellFormedDocxXml(rawBytes);
+    } catch (error) {
+      throw unreadableFile(fullPath, error);
+    }
+    const bytesWithIds = await withParaIds(new Uint8Array(rawBytes));
+    const model = await parseDocxBuffer(Buffer.from(bytesWithIds), {
+      docId: `redline_preview:${fileName}`,
+      fileName,
+      originalPath: fullPath,
+      workingPath: fullPath,
+      sessionPath: '',
+      mode: 'review',
+    });
+    const snapshot = await editorAdapter.getStructuredSnapshot(model, this.defaultAuthor);
+    const paraIds = await paraIdsByAnchor(bytesWithIds);
+    const versionStamp = `${Math.trunc(stat.mtimeMs)}-${stat.size}`;
+    return {
+      fileName,
+      relativePath: fileName,
+      sizeBytes: stat.size,
+      modifiedAt: stat.mtime.toISOString(),
+      downloadUrl: `/api/workspace/download/${encodeURIComponent(fileName)}`,
+      bytesUrl: `/api/redlines/bytes?file=${encodeURIComponent(fileName)}&v=${encodeURIComponent(versionStamp)}`,
+      trackedChanges: snapshot.trackedChanges,
+      comments: snapshot.comments,
+      paraIds,
+    };
+  }
+
+  /**
+   * R6: returns in-memory `.redline.docx` bytes enriched with `w14:paraId` for read-only Folio viewing.
+   * Never writes to disk.
+   */
+  async getRedlinePreviewBytes(relativePath: string): Promise<{ fileName: string; bytes: Uint8Array }> {
+    if (this.closed) throw new Error('Hub LexDocx jest zamknięty; podgląd porównania jest niedostępny.');
+    const { fullPath, fileName } = this.resolveRedlinePreviewPath(relativePath);
+    const rawBytes = fs.readFileSync(fullPath);
+    try {
+      await assertWellFormedDocxXml(rawBytes);
+    } catch (error) {
+      throw unreadableFile(fullPath, error);
+    }
+    const bytes = await withParaIds(new Uint8Array(rawBytes));
+    return { fileName, bytes };
+  }
+
+  async saveUploadedDocx(
+    originalFileName: string,
+    buffer: Buffer,
+    options: { overwrite?: boolean } = {},
+  ): Promise<WorkspaceFileSummary> {
+    const safeName = sanitizeUploadFileName(originalFileName);
+    // Both checks run before anything is written (and the name check before the file is even parsed).
+    const derived = derivedArtifactEnding(safeName);
+    if (derived) {
+      throw new Error(
+        `nie zapisano: nazwa pliku „${safeName}” kończy się na „${derived.actual}” ` +
+        '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter). ' +
+        `LexDocx zapisuje takie pliki jako ${derived.role}, więc wgranie pod tą nazwą mogłoby ją zastąpić; ` +
+        'plik nie został zapisany. Zmień nazwę wgrywanego pliku.'
+      );
+    }
+    const target = this.resolveSandboxPath(safeName, true);
+    try {
+      await this.openSession(buffer, { docId: 'upload', fileName: safeName });
+      await assertWellFormedDocxXml(buffer);
+    } catch (error) {
+      throw unreadableFile(target, error);
+    }
+    if (!options.overwrite && fs.existsSync(target)) {
+      const existing = fs.statSync(target);
+      throw new Error(
+        `Plik „${path.basename(target)}” już istnieje w katalogu roboczym (rozmiar ${existing.size} B, zmieniony ${existing.mtime.toISOString()}); ` +
+        'nie nadpisano go. Zmień nazwę wgrywanego pliku.'
+      );
+    }
+    this.readSidecar(this.deriveSidecarPath(target, '.asystent.session.json'));
+    writeFileAtomicSync(target, buffer);
+    const stat = fs.statSync(target);
+    return {
+      fileName: safeName,
+      relativePath: safeName,
+      sizeBytes: stat.size,
+      hasWorkingCopy: false,
+      modifiedAt: stat.mtime.toISOString(),
+    };
+  }
+
+  /**
+   * Serializes all mutations per docId in strict FIFO order (PRD §3).
+   */
+  private enqueueForDoc<T>(docId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.docQueues.get(docId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(task);
+    this.docQueues.set(docId, run);
+    return run;
+  }
+
+  getActiveDocId(): string | null {
+    return this.activeDocId;
+  }
+
+  /**
+   * R3h item 4: the window shows this open document; it becomes the active one (MCP tools without a docId act on the
+   * document the lawyer sees). False when it is not open.
+   */
+  activateDocument(docId: string): boolean {
+    if (!this.sessions.has(docId)) return false;
+    this.activeDocId = docId;
+    return true;
+  }
+
+  getDocument(docId: string): DocumentModel | undefined {
+    return this.sessions.get(docId)?.projection;
+  }
+
+  private openSession(bytes: Uint8Array, meta: Partial<EngineOpenMeta> & Pick<EngineOpenMeta, 'docId' | 'fileName'>): Promise<EngineSession> {
+    return openEngineSession(this.engine, bytes, {
+      originalPath: '',
+      workingPath: '',
+      sessionPath: '',
+      originalSha256: '',
+      mode: 'review',
+      docRevision: 1,
+      lastCheckpointAt: null,
+      ...meta,
+    });
+  }
+
+  getAudit(docId: string): LegalAuditReport | undefined {
+    return this.audits.get(docId);
+  }
+
+  getSessionLogs(docId: string): SessionLogEntry[] {
+    return this.logs.get(docId) ?? [];
+  }
+
+  getDecisionLog(docId: string): LawyerDecisionRecord[] {
+    return this.decisions.get(docId) ?? [];
+  }
+
+  private appendLog(docId: string, entry: Omit<SessionLogEntry, 'id' | 'timestamp'>): SessionLogEntry {
+    const full: SessionLogEntry = {
+      id: `log_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      ...entry,
+    };
+    const list = this.logs.get(docId) ?? [];
+    // R4g B6: the whole log is kept (it is the trace of the session); nothing is cut.
+    list.unshift(full);
+    this.logs.set(docId, list);
+    this.emit({ type: 'session:log', docId, payload: full });
+    return full;
+  }
+
+  private appendDecision(
+    docId: string,
+    record: Omit<LawyerDecisionRecord, 'id' | 'timestamp'>
+  ): LawyerDecisionRecord {
+    const full: LawyerDecisionRecord = {
+      id: `dec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      ...record,
+    };
+    const list = this.decisions.get(docId) ?? [];
+    list.push(full);
+    this.decisions.set(docId, list);
+    return full;
+  }
+
+  async openDocument(filePath: string, mode: WorkMode = 'review') {
+    return this.loadDocument(filePath, mode);
+  }
+
+  private async loadDocument(
+    filePath: string,
+    mode: WorkMode,
+    reset = false
+  ): Promise<{
+    docId: string;
+    fileName: string;
+    docRevision: number;
+    mode: WorkMode;
+    restoredFromCheckpoint: boolean;
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+    externalChange?: ExternalChangeNotice;
+  }> {
+    const realOriginal = this.resolveSandboxPath(filePath, false);
+    if (!realOriginal.toLowerCase().endsWith('.docx')) {
+      throw new Error('Można otwierać wyłącznie pliki .docx.');
+    }
+
+    const fileName = path.basename(realOriginal);
+    const derived = derivedArtifactEnding(fileName);
+    if (derived) {
+      // Checked: only the ending of the name (case-insensitive) and whether `<stem>.docx` exists next to it.
+      const originalExists = fs.existsSync(path.join(path.dirname(realOriginal), `${derived.stem}.docx`));
+      throw new Error(
+        `nie zastosowano: nazwa pliku „${fileName}” kończy się na „${derived.actual}” ` +
+        '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter; zawartości pliku nie otwierano). ' +
+        `LexDocx zapisuje takie pliki jako ${derived.role}, więc to nie jest oryginał. ` +
+        (originalExists
+          ? `Oryginał „${derived.stem}.docx” leży w tym samym katalogu; otwórz go.`
+          : `W tym samym katalogu nie ma pliku „${derived.stem}.docx”, który byłby oryginałem; wskaż oryginał.`)
+      );
+    }
+    const docId = crypto.createHash('sha1').update(realOriginal).digest('hex').slice(0, 12);
+    const workingPath = this.deriveSidecarPath(realOriginal, '.asystent.docx');
+    const sessionPath = this.deriveSidecarPath(realOriginal, '.asystent.session.json');
+
+    this.assertCaseFileSafe(workingPath);
+
+    // If already loaded in memory, check disk stamps before returning live state (R-WC1 / G2):
+    // never silently return a stale cached session after X.docx or X.asystent.docx changed on disk.
+    const existing = this.sessions.get(docId);
+    if (existing && !reset) {
+      const changed = this.detectExternalChange(docId, realOriginal, workingPath, 'open');
+      this.activeDocId = docId;
+      const live = existing.projection;
+      const snapshot = await this.snapshotOf(existing, 'full');
+      const audit = this.audits.get(docId) ?? runLegalAudit(live);
+      this.audits.set(docId, audit);
+      if (changed) {
+        this.emit({ type: 'doc:external_change', docId, payload: changed });
+      }
+      this.emit({ type: 'doc:state', docId, payload: { model: live, snapshot, audit } });
+      return {
+        docId,
+        fileName,
+        docRevision: live.docRevision,
+        mode: live.mode,
+        restoredFromCheckpoint: true,
+        model: live,
+        snapshot,
+        audit,
+        ...(changed ? { externalChange: changed } : {}),
+      };
+    }
+
+    const raw = this.readSidecar(sessionPath);
+    const restoredFromCheckpoint = !reset && fs.existsSync(workingPath);
+    const sourcePath = restoredFromCheckpoint ? workingPath : realOriginal;
+    let originalBuffer: Buffer;
+    try {
+      originalBuffer = fs.readFileSync(realOriginal);
+    } catch (error) {
+      throw unreadableFile(realOriginal, error);
+    }
+    const originalSha256 = crypto.createHash('sha256').update(originalBuffer).digest('hex');
+    let sourceBuffer: Buffer;
+    try {
+      sourceBuffer = restoredFromCheckpoint ? fs.readFileSync(sourcePath) : originalBuffer;
+      if (reset || restoredFromCheckpoint) await assertWellFormedDocxXml(sourceBuffer, originalBuffer);
+    } catch (error) {
+      throw unreadableFile(sourcePath, error);
+    }
+
+    const session = await this.openSession(sourceBuffer, {
+      docId,
+      fileName,
+      originalPath: realOriginal,
+      workingPath,
+      sessionPath,
+      originalSha256,
+      mode,
+      docRevision: 1,
+      lastCheckpointAt: restoredFromCheckpoint ? fs.statSync(workingPath).mtime.toISOString() : null,
+    }).catch((error: unknown) => { throw unreadableFile(sourcePath, error); });
+    const model = session.projection;
+
+    this.restoreSidecarForLoadedSession({
+      docId,
+      session,
+      workingPath,
+      sessionPath,
+      restoredFromCheckpoint,
+      sourceBuffer,
+      raw,
+      reset,
+    });
+
+    // R4g D10: the lawyer learns at opening that the export will refuse this package, not at the end of the work.
+    const namespaceWarning = await namespaceBindingWarning(session.lastGoodBytes).catch(() => undefined);
+    if (namespaceWarning) this.namespaceWarnings.set(docId, namespaceWarning);
+    else this.namespaceWarnings.delete(docId);
+    // The trial export that fills the lists of blockers compares with the opened original.
+    this.originalBytes.set(docId, originalBuffer);
+    const snapshot = await this.snapshotOf(session, 'full');
+    const audit = runLegalAudit(model);
+    if (reset && fs.existsSync(workingPath)) fs.unlinkSync(workingPath);
+    this.recordFileStamps(docId, realOriginal, workingPath);
+    this.sessions.set(docId, session);
+    this.activeDocId = docId;
+    this.audits.set(docId, audit);
+
+    this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+
+    return {
+      docId,
+      fileName,
+      docRevision: model.docRevision,
+      mode: model.mode,
+      restoredFromCheckpoint,
+      model,
+      snapshot,
+      audit,
+    };
+  }
+
+  /**
+   * R-WC2: restores persisted sidecar metadata into a freshly opened or reloaded session.
+   * - Happy path (matching `workingSha256`, legacy sidecar without `workingSha256`, or non-checkpoint load):
+   *   restores verbatim, byte-for-byte identical to pre-R-WC2 behavior.
+   * - External edit detected (`restoredFromCheckpoint && raw.workingSha256 && actualSha !== raw.workingSha256`):
+   *   re-pairs `changeReasons` and `verifications` by content fingerprint (never bare `w:id`), fails closed
+   *   on ambiguous/missing matches (marks them "do sprawdzenia"), and records an `ExternalWorkingCopyWarning`.
+   */
+  private restoreSidecarForLoadedSession(params: {
+    docId: string;
+    session: EngineSession;
+    workingPath: string;
+    sessionPath: string;
+    restoredFromCheckpoint: boolean;
+    sourceBuffer: Buffer;
+    raw: PersistedSessionSidecar | undefined;
+    reset?: boolean;
+  }): void {
+    const { docId, session, workingPath, sessionPath, restoredFromCheckpoint, sourceBuffer, raw, reset } = params;
+    this.externalWorkingCopyWarnings.delete(docId);
+    if (reset || !raw) {
+      this.workingSidecarSha256.delete(docId);
+      this.confirmedAuthorAliases.delete(docId);
+      if (!raw) return;
+    }
+
+    const expectedWorkingSha256 =
+      typeof raw.workingSha256 === 'string' && raw.workingSha256.length > 0 ? raw.workingSha256 : undefined;
+    const actualWorkingSha256 = restoredFromCheckpoint
+      ? crypto.createHash('sha256').update(sourceBuffer).digest('hex')
+      : undefined;
+
+    if (!reset && expectedWorkingSha256) {
+      this.workingSidecarSha256.set(docId, expectedWorkingSha256);
+    } else {
+      this.workingSidecarSha256.delete(docId);
+    }
+
+    const externallyEditedWorkingCopy = Boolean(
+      restoredFromCheckpoint &&
+        expectedWorkingSha256 &&
+        actualWorkingSha256 &&
+        actualWorkingSha256 !== expectedWorkingSha256,
+    );
+
+    try {
+      let changeReasonsToRestore = raw.changeReasons;
+      let warning: ExternalWorkingCopyWarning | undefined;
+
+      if (externallyEditedWorkingCopy) {
+        const repaired = repairChangeReasonsOnExternalEdit({
+          workingFileName: path.basename(workingPath),
+          expectedSha256: expectedWorkingSha256!,
+          actualSha256: actualWorkingSha256!,
+          model: session.projection,
+          storedChangeReasons: raw.changeReasons,
+          storedFingerprints: raw.changeFingerprints,
+        });
+        changeReasonsToRestore = repaired.changeReasons;
+        warning = repaired.warning;
+      }
+
+      session.restorePersisted({
+        docRevision: raw.docRevision,
+        mode: raw.mode,
+        metadata: { changeReasons: changeReasonsToRestore, commentMeta: raw.commentMeta },
+      });
+      if (raw.log) {
+        this.logs.set(
+          docId,
+          raw.log.map((entry) => {
+            if (!entry.verifications) return entry;
+            const verifications = normalizeCitationVerifications(entry.verifications);
+            return { ...entry, verifications, needsVerification: hasOpenVerificationFlag(verifications) };
+          }),
+        );
+      }
+      if (raw.decisions) this.decisions.set(docId, raw.decisions);
+      if (Array.isArray(raw.internalComments)) this.internalComments.set(docId, raw.internalComments);
+      if (Array.isArray(raw.commentIdentities)) this.identities.set(docId, raw.commentIdentities);
+      if (!reset && Array.isArray(raw.confirmedAuthorAliases)) {
+        const cleanedAliases = Array.from(
+          new Set(
+            raw.confirmedAuthorAliases.filter(
+              (alias): alias is string =>
+                typeof alias === 'string' &&
+                alias.trim().length > 0 &&
+                alias !== this.defaultAuthor &&
+                !isAssistantName(alias) &&
+                !findXmlIllegalCharacter(alias),
+            ),
+          ),
+        );
+        if (cleanedAliases.length > 0) this.confirmedAuthorAliases.set(docId, cleanedAliases);
+        else this.confirmedAuthorAliases.delete(docId);
+      } else {
+        this.confirmedAuthorAliases.delete(docId);
+      }
+
+      if (warning) {
+        this.externalWorkingCopyWarnings.set(docId, warning);
+        this.appendLog(docId, {
+          tool: 'open_document',
+          status: 'applied',
+          summary: warning.message,
+        });
+      }
+    } catch (error) {
+      throw unreadableFile(sessionPath, error);
+    }
+  }
+
+  private writeSessionSidecar(
+    model: DocumentModel,
+    metadata: SessionMetadata,
+    logOverride?: SessionLogEntry[],
+    decisionsOverride?: LawyerDecisionRecord[]
+  ): void {
+    const workingSha256 = this.workingSidecarSha256.get(model.docId);
+    const changeFingerprints = buildChangeFingerprints(model, metadata.changeReasons);
+    const confirmedAliases = this.confirmedAliasesOf(model.docId);
+    const sidecar: PersistedSessionSidecar = {
+      docId: model.docId,
+      fileName: model.fileName,
+      originalSha256: model.originalSha256,
+      ...(workingSha256 ? { workingSha256 } : {}),
+      docRevision: model.docRevision,
+      mode: model.mode,
+      savedAt: new Date().toISOString(),
+      changeReasons: metadata.changeReasons,
+      ...(changeFingerprints ? { changeFingerprints } : {}),
+      commentMeta: metadata.commentMeta,
+      decisions: decisionsOverride ?? this.decisions.get(model.docId) ?? [],
+      log: logOverride ?? this.logs.get(model.docId) ?? [],
+      ...((this.internalComments.get(model.docId)?.length ?? 0) > 0 ? { internalComments: this.internalComments.get(model.docId) } : {}),
+      ...((this.identities.get(model.docId)?.length ?? 0) > 0 && (this.internalComments.get(model.docId)?.length ?? 0) > 0 ? { commentIdentities: this.identities.get(model.docId) } : {}),
+      ...(confirmedAliases.length > 0 ? { confirmedAuthorAliases: confirmedAliases } : {}),
+    };
+
+    if (model.sessionPath) {
+      this.readSidecar(model.sessionPath);
+      writeFileAtomicSync(model.sessionPath, JSON.stringify(sidecar, null, 2));
+    }
+  }
+
+  private confirmedAliasesOf(docId: string): string[] {
+    return [...(this.confirmedAuthorAliases.get(docId) ?? [])];
+  }
+
+  private ownAuthors(docId?: string): Set<string> {
+    const own = new Set(['Asystent', this.defaultAuthor]);
+    if (docId) {
+      for (const alias of this.confirmedAuthorAliases.get(docId) ?? []) {
+        own.add(alias);
+      }
+    }
+    return own;
+  }
+
+  /**
+   * What the snapshot says about the exports (EKS-08): `full` runs the trial exports for this revision (once, then kept):
+   * opening a document and inspect_document. `cached` (the snapshots sent after an operation) attaches the lists only
+   * when the trial for this revision is already there; otherwise the lists are left out and `exportInfoRevision`
+   * is absent, and the window asks for them (`getExportInfo`) when the export screen is opened. `none` is for the steps
+   * inside an operation that read only the changes. An empty list is only ever sent together with its revision.
+   */
+  private async snapshotOf(session: EngineSession, lists: 'full' | 'cached' | 'none' = 'cached'): Promise<DocumentSnapshot> {
+    const docId = session.projection.docId;
+    const own = this.ownAuthors(docId);
+    const confirmedAliases = this.confirmedAliasesOf(docId);
+    const raw = await session.snapshot(this.defaultAuthor);
+    // R4c: every change leaves the hub with the fingerprint of its content; the export confirmation is bound to it.
+    const trackedChanges = raw.trackedChanges
+      .filter((change) => !(own.has(change.author) && change.author !== 'Asystent' && change.canAcceptOnCleanExport && change.resolutionMessage !== FOLIO_STORY_RESOLUTION_MESSAGE && /^(?:pkg|part):/.test(change.changeId)))
+      .map((change) => {
+        const adjusted =
+          confirmedAliases.length > 0 &&
+          change.resolutionMessage === FOLIO_STORY_RESOLUTION_MESSAGE &&
+          own.has(change.author)
+            ? { ...change, canAcceptOnCleanExport: true }
+            : change;
+        return { ...adjusted, fingerprint: changeFingerprint(adjusted) };
+      });
+    const comments = await this.decorateComments(session, raw.comments);
+    const namespaceWarning = this.namespaceWarnings.get(docId);
+    const externalWorkingCopyWarning = this.externalWorkingCopyWarnings.get(docId);
+    const lostMarks = this.lostMarksOf(docId);
+    const authorAliasWarnings = detectAuthorAliasWarnings({
+      trackedChanges,
+      comments,
+      defaultAuthor: this.defaultAuthor,
+      confirmedAliases,
+    });
+    const snapshot = {
+      ...raw,
+      trackedChanges,
+      comments,
+      ...(namespaceWarning ? { namespaceWarning } : {}),
+      ...(externalWorkingCopyWarning ? { externalWorkingCopyWarning } : {}),
+      ...(lostMarks.length > 0 ? { lostInternalMarks: lostMarks } : {}),
+      ...(authorAliasWarnings.length > 0 ? { authorAliasWarnings } : {}),
+      ...(confirmedAliases.length > 0 ? { confirmedAuthorAliases: confirmedAliases } : {}),
+    };
+    if (lists === 'none') return snapshot;
+    const revision = session.projection.docRevision;
+    const cached = this.exportInfoCache.get(session);
+    const info = cached && cached.revision === revision ? cached.info : lists === 'full' ? await this.exportInfo(session, snapshot) : undefined;
+    if (!info) {
+      const { clientExportBlockers: _redline, cleanExportBlockers: _clean, ...unknown } = snapshot;
+      return unknown;
+    }
+    return {
+      ...snapshot,
+      clientExportBlockers: info.redline,
+      cleanExportBlockers: info.clean,
+      assistantComments: info.assistantComments,
+      exportInfoRevision: revision,
+      ...(info.redlineWithComments ? { clientExportBlockersWithComments: info.redlineWithComments } : {}),
+      ...(info.hiddenText ? { hiddenText: info.hiddenText } : {}),
+      ...(info.missingFonts && info.missingFonts.length > 0 ? { missingFonts: info.missingFonts } : {}),
+    };
+  }
+
+  /** The lists of what blocks each export for the current revision of the document (the window asks for them). */
+  async getExportInfo(docId: string): Promise<Pick<DocumentSnapshot, 'docRevision' | 'exportInfoRevision' | 'clientExportBlockers' | 'cleanExportBlockers' | 'assistantComments' | 'clientExportBlockersWithComments' | 'hiddenText' | 'authorAliasWarnings' | 'confirmedAuthorAliases' | 'missingFonts'>> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const { docRevision, exportInfoRevision, clientExportBlockers, cleanExportBlockers, assistantComments, clientExportBlockersWithComments, hiddenText, authorAliasWarnings, confirmedAuthorAliases, missingFonts } =
+        await this.snapshotOf(session, 'full');
+      return {
+        docRevision,
+        exportInfoRevision,
+        clientExportBlockers,
+        cleanExportBlockers,
+        assistantComments,
+        clientExportBlockersWithComments,
+        hiddenText,
+        ...(authorAliasWarnings ? { authorAliasWarnings } : {}),
+        ...(confirmedAuthorAliases ? { confirmedAuthorAliases } : {}),
+        ...(missingFonts && missingFonts.length > 0 ? { missingFonts } : {}),
+      };
+    });
+  }
+
+  private persistSession(session: EngineSession): void {
+    this.writeSessionSidecar(session.projection, session.exportMetadata());
+  }
+
+  /**
+   * Runs one step on the session; if it throws, the session returns to its last good bytes
+   * before the error goes on (audit A6: a failure must never leave a half-changed model behind).
+   */
+  private async guarded<T>(session: EngineSession, step: () => Promise<T> | T): Promise<T> {
+    try {
+      return await step();
+    } catch (error) {
+      try {
+        await session.rollback();
+      } catch {
+        // The caller needs the original failure; a failed rollback must not replace it.
+      }
+      throw error;
+    }
+  }
+
+  private async foreignViolation(
+    before: Uint8Array,
+    after: Uint8Array,
+    resolved: readonly ForeignChangeKey[],
+    dropComments: boolean,
+    allowAddedCopies = false,
+    own = this.ownAuthors(),
+    edit?: OperationEdit,
+  ): Promise<string | null> {
+    const [left, right] = await Promise.all([readForeignPackageParts(before), readForeignPackageParts(after)]);
+    return describeForeignInvariantViolation(
+      collectForeignElements(left, own),
+      collectForeignElements(right, own),
+      resolved,
+      { dropComments, allowAddedCopies, canonical: this.engine === 'folio', edit },
+    );
+  }
+
+  /**
+   * Saves the session after an operation. A refused guard returns its sentence; any failure
+   * (a guard, an invalid write, an unexpected error) leaves the session on its last good bytes.
+   */
+  private async commitSession(
+    session: EngineSession,
+    resolved: readonly ForeignChangeKey[],
+    edit?: OperationEdit,
+  ): Promise<string | null> {
+    try {
+      await this.saveWorkingCopy(session.projection.docId, resolved, edit);
+      return null;
+    } catch (error) {
+      if (error instanceof ForeignInvariantError) return error.message;
+      throw error;
+    }
+  }
+
+  /**
+   * Saves atomic, verified checkpoint to <name>.asystent.docx + <name>.asystent.session.json
+   * (PRD review pkt 10b):
+   * 1. The engine serialises the working copy (untouched ZIP parts stay byte-for-byte identical).
+   * 2. Write temp file + fsync.
+   * 3. Read back the temp file, validate its XML parts, and let the engine verify it.
+   * 4. Atomic renameSync to workingPath.
+   * Any failure returns the session to its last good bytes. NEVER touches the original .docx file.
+   */
+  async saveWorkingCopy(docId: string, resolved: readonly ForeignChangeKey[] = [], edit?: OperationEdit): Promise<{
+    workingFileName: string;
+    workingPath: string;
+    sessionPath: string;
+    savedAt: string;
+    docRevision: number;
+    verified: boolean;
+  }> {
+    const session = this.sessions.get(docId);
+    if (!session) {
+      throw new Error(`Nie znaleziono otwartego dokumentu o ID ${docId}`);
+    }
+    return this.guarded(session, () => this.writeVerifiedCopy(docId, session, resolved, edit));
+  }
+
+  private async writeVerifiedCopy(docId: string, session: EngineSession, resolved: readonly ForeignChangeKey[], edit?: OperationEdit) {
+    const model = session.projection;
+
+    this.readSidecar(model.sessionPath);
+
+    // Ensure workingPath strictly stays inside sandbox and never equals originalPath
+    const safeWorking = this.resolveSandboxPath(model.workingPath, true);
+    if (safeWorking === model.originalPath) {
+      throw new Error('Blokada bezpieczeństwa: próba nadpisania pliku oryginalnego.');
+    }
+
+    this.assertNoExternalChange(docId, model.originalPath, safeWorking);
+    const bytes = await session.serialize();
+    const violation = await this.foreignViolation(session.lastGoodBytes, bytes, resolved, false, false, this.ownAuthors(docId), edit);
+    if (violation) {
+      throw new ForeignInvariantError(violation);
+    }
+
+    // Atomic verified write: tmp -> fsync -> read-back verify -> rename
+    const tmpPath = `${safeWorking}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+    const fd = fs.openSync(tmpPath, 'w', 0o600);
+    try {
+      fs.writeSync(fd, bytes, 0, bytes.byteLength, 0);
+      fs.fsyncSync(fd);
+    } catch (err) {
+      fs.closeSync(fd);
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
+    fs.closeSync(fd);
+
+    let verified: VerifiedBytes;
+    try {
+      const verifyBuf = fs.readFileSync(tmpPath);
+      // The guards checked `bytes`; only those bytes may be renamed into place.
+      if (Buffer.compare(verifyBuf, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)) !== 0) {
+        throw new Error('Bajty odczytane z pliku tymczasowego różnią się od bajtów sprawdzonych przez strażników (porównano bajt po bajcie).');
+      }
+      await assertWellFormedDocxXml(verifyBuf, session.lastGoodBytes);
+      verified = await session.verify(verifyBuf);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw new Error(
+        `Anulowano zapis kopii roboczej. ${
+          err instanceof Error ? err.message : 'uszkodzony pakiet OOXML'
+        }`
+      );
+    }
+
+    // R-WC3 review #2: re-check external changes synchronously right before rename so an external edit
+    // landing during async verification is never silently overwritten or absorbed, and refresh only the working stamp.
+    try {
+      this.assertNoExternalChange(docId, model.originalPath, safeWorking);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
+    fs.renameSync(tmpPath, safeWorking);
+    this.recordWorkingStamp(docId, model.originalPath, safeWorking);
+    const workingSha256 =
+      this.fileStamps.get(docId)?.working?.sha256 ??
+      crypto.createHash('sha256').update(bytes).digest('hex');
+    this.workingSidecarSha256.set(docId, workingSha256);
+
+    const savedAt = new Date().toISOString();
+    session.markSaved(verified, savedAt);
+    this.persistSession(session);
+    this.emit({ type: 'doc:revision', docId, payload: { docRevision: model.docRevision, savedAt } });
+
+    return {
+      workingFileName: path.basename(safeWorking),
+      workingPath: safeWorking,
+      sessionPath: model.sessionPath,
+      savedAt,
+      docRevision: model.docRevision,
+      verified: true,
+    };
+  }
+
+  async resetToOriginal(docId: string): Promise<{
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+  }> {
+    return this.enqueueForDoc(docId, async () => {
+      const current = this.sessions.get(docId)?.projection;
+      if (!current) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+
+      // R-WC1 / G1: never unlink a working copy changed outside LexDocx, and refuse resetting when X.docx changed externally.
+      const recorded = this.fileStamps.get(docId);
+      if (recorded) {
+        const working = externalChange(current.workingPath, recorded.working);
+        if (working) {
+          const info: ExternalChangeNotice = {
+            fileName: path.basename(current.workingPath),
+            role: 'kopia robocza',
+            change: working,
+            message: externalChangeMessage(current.workingPath, 'kopia robocza', working, 'reset'),
+          };
+          this.emit({ type: 'doc:external_change', docId, payload: info });
+          throw new ExternalChangeError(info);
+        }
+        const original = externalChange(current.originalPath, recorded.original);
+        if (original) {
+          if (original === 'changed') {
+            // Preserve G3: if the original on disk is unreadable/corrupt XML, report the unreadable-file refusal.
+            let origBuf: Buffer;
+            try {
+              origBuf = fs.readFileSync(current.originalPath);
+              await assertWellFormedDocxXml(origBuf, origBuf);
+            } catch (error) {
+              throw unreadableFile(current.originalPath, error);
+            }
+          }
+          const info: ExternalChangeNotice = {
+            fileName: path.basename(current.originalPath),
+            role: 'oryginał',
+            change: original,
+            message: externalChangeMessage(current.originalPath, 'oryginał', original, 'reset'),
+          };
+          this.emit({ type: 'doc:external_change', docId, payload: info });
+          throw new ExternalChangeError(info);
+        }
+      }
+
+      const { model, snapshot, audit } = await this.loadDocument(current.originalPath, current.mode, true);
+      this.emit({ type: 'doc:revision', docId, payload: { docRevision: model.docRevision, savedAt: null } });
+      return { model, snapshot, audit };
+    });
+  }
+
+  /**
+   * R-WC1 / G2: discards the in-memory session and reloads the document from disk, refreshing disk stamps so
+   * inspect_document reflects the new disk content and subsequent saves work again without restarting the hub.
+   * Refuses if the in-memory session holds unsaved or diverged Assistant changes unless `confirm: true` is passed.
+   */
+  async reloadDocument(
+    docId: string,
+    options: { confirm?: boolean } = {},
+  ): Promise<{
+    docId: string;
+    fileName: string;
+    docRevision: number;
+    mode: WorkMode;
+    restoredFromCheckpoint: boolean;
+    reloadedFrom: string;
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+  }> {
+    if (options.confirm !== undefined && typeof options.confirm !== 'boolean') {
+      throw new Error('Pole confirm przeładowania musi być wartością logiczną (true lub false).');
+    }
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new DocumentNotFoundError(docId);
+      const current = session.projection;
+      const realOriginal = current.originalPath;
+      const workingPath = current.workingPath;
+      const sessionPath = current.sessionPath;
+
+      if (!fs.existsSync(realOriginal)) {
+        const info: ExternalChangeNotice = {
+          fileName: path.basename(realOriginal),
+          role: 'oryginał',
+          change: 'removed',
+          message: externalChangeMessage(realOriginal, 'oryginał', 'removed', 'open'),
+        };
+        this.emit({ type: 'doc:external_change', docId, payload: info });
+        throw new ExternalChangeError(info);
+      }
+
+      this.assertCaseFileSafe(workingPath);
+      const recorded = this.fileStamps.get(docId);
+      const origChange = recorded ? externalChange(realOriginal, recorded.original) : null;
+      const workChange = recorded ? externalChange(workingPath, recorded.working) : null;
+
+      // Decide which disk file to load:
+      // - If X.asystent.docx was modified or created externally -> load X.asystent.docx.
+      // - Else if X.docx was modified externally -> load X.docx (do not mask external original edits behind stale checkpoint).
+      // - Otherwise -> normal precedence (X.asystent.docx if present, else X.docx).
+      const loadFromWorking =
+        workChange === 'changed' || workChange === 'created'
+          ? fs.existsSync(workingPath)
+          : origChange === 'changed'
+            ? false
+            : fs.existsSync(workingPath);
+      const sourcePath = loadFromWorking ? workingPath : realOriginal;
+
+      let originalBuffer: Buffer;
+      let originalStamp: FileStamp | null = null;
+      try {
+        const origStat = fs.statSync(realOriginal);
+        originalBuffer = fs.readFileSync(realOriginal);
+        const origHash = crypto.createHash('sha256').update(originalBuffer).digest('hex');
+        originalStamp = { size: originalBuffer.byteLength, mtimeMs: origStat.mtimeMs, sha256: origHash };
+      } catch (error) {
+        throw unreadableFile(realOriginal, error);
+      }
+      const originalSha256 = originalStamp.sha256;
+
+      let sourceBuffer: Buffer;
+      let workingStamp: FileStamp | null = null;
+      try {
+        if (loadFromWorking) {
+          const workStat = fs.statSync(sourcePath);
+          sourceBuffer = fs.readFileSync(sourcePath);
+          workingStamp = {
+            size: sourceBuffer.byteLength,
+            mtimeMs: workStat.mtimeMs,
+            sha256: crypto.createHash('sha256').update(sourceBuffer).digest('hex'),
+          };
+        } else {
+          sourceBuffer = originalBuffer;
+          workingStamp = stampFile(workingPath);
+        }
+        await assertWellFormedDocxXml(sourceBuffer, loadFromWorking ? originalBuffer : sourceBuffer);
+      } catch (error) {
+        throw unreadableFile(sourcePath, error);
+      }
+
+      const raw = loadFromWorking ? this.readSidecar(sessionPath) : undefined;
+
+      // Guard unsaved / diverged Assistant changes in memory unless confirm: true.
+      const dirtyParagraphsCount = (current.dirtyAnchors?.length ?? 0) + (current.commentsDirty ? 1 : 0);
+      const currentSnap = await this.snapshotOf(session, 'none');
+      const assistantChangesCount = currentSnap.trackedChanges.filter((c) => c.author === 'Asystent').length;
+      const assistantCommentsCount = currentSnap.comments.reduce(
+        (sum, thread) =>
+          sum +
+          (thread.author === 'Asystent' ? 1 : 0) +
+          thread.replies.filter((reply) => reply.author === 'Asystent').length,
+        0,
+      );
+      const differsFromSource = Buffer.compare(Buffer.from(session.lastGoodBytes), sourceBuffer) !== 0;
+      const hasAtRiskAssistantWork =
+        dirtyParagraphsCount > 0 ||
+        ((assistantChangesCount > 0 || assistantCommentsCount > 0) && differsFromSource);
+
+      if (hasAtRiskAssistantWork && options.confirm !== true) {
+        const parts: string[] = [];
+        if (assistantChangesCount > 0) parts.push(`zmiany śledzone Asystenta: ${assistantChangesCount}`);
+        if (assistantCommentsCount > 0) parts.push(`komentarze Asystenta: ${assistantCommentsCount}`);
+        if (dirtyParagraphsCount > 0) parts.push(`niezapisane zmiany w pamięci: ${dirtyParagraphsCount}`);
+        throw new ReloadConfirmationRequiredError(
+          `Nie przeładowano dokumentu „${current.fileName}”: bieżąca sesja w pamięci zawiera niezapisane lub rozbieżne z dyskiem zmiany Asystenta (${parts.join(', ')}; sprawdzono zmiany Asystenta w pamięci, stan niezapisanych akapitów oraz porównano bajty sesji z plikiem „${path.basename(sourcePath)}” na dysku). Potwierdź przeładowanie (confirm: true), aby odrzucić te zmiany i wczytać plik z dysku.`,
+          { assistantChangesCount, assistantCommentsCount, dirtyParagraphsCount },
+        );
+      }
+
+      const nextSession = await this.openSession(sourceBuffer, {
+        docId,
+        fileName: current.fileName,
+        originalPath: realOriginal,
+        workingPath,
+        sessionPath,
+        originalSha256,
+        mode: current.mode,
+        docRevision: 1,
+        lastCheckpointAt: loadFromWorking ? fs.statSync(workingPath).mtime.toISOString() : null,
+      }).catch((error: unknown) => {
+        throw unreadableFile(sourcePath, error);
+      });
+      const model = nextSession.projection;
+
+      if (loadFromWorking && raw) {
+        this.restoreSidecarForLoadedSession({
+          docId,
+          session: nextSession,
+          workingPath,
+          sessionPath,
+          restoredFromCheckpoint: true,
+          sourceBuffer,
+          raw,
+        });
+      } else {
+        this.externalWorkingCopyWarnings.delete(docId);
+        this.workingSidecarSha256.delete(docId);
+        this.confirmedAuthorAliases.delete(docId);
+        this.decisions.delete(docId);
+        this.internalComments.delete(docId);
+        this.identities.delete(docId);
+        this.foundIdentities.delete(docId);
+      }
+
+      this.savedFrom.delete(docId);
+      this.loggedCleanDecisionKey.delete(docId);
+      this.latestExports.delete(`${docId}:clean`);
+      this.latestExports.delete(`${docId}:redline`);
+      this.latestExports.delete(`${docId}:pdf`);
+
+      const namespaceWarning = await namespaceBindingWarning(nextSession.lastGoodBytes).catch(() => undefined);
+      if (namespaceWarning) this.namespaceWarnings.set(docId, namespaceWarning);
+      else this.namespaceWarnings.delete(docId);
+
+      this.originalBytes.set(docId, originalBuffer);
+      const snapshot = await this.snapshotOf(nextSession, 'full');
+      const audit = runLegalAudit(model);
+      this.recordFileStamps(docId, realOriginal, workingPath, { original: originalStamp, working: workingStamp });
+      this.sessions.set(docId, nextSession);
+      this.activeDocId = docId;
+      this.audits.set(docId, audit);
+
+      this.appendLog(docId, {
+        tool: 'reload_document',
+        status: 'applied',
+        summary: `Przeładowano dokument z dysku (${path.basename(sourcePath)}, rev.${model.docRevision}).`,
+      });
+      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emit({ type: 'doc:revision', docId, payload: { docRevision: model.docRevision, savedAt: model.lastCheckpointAt } });
+
+      return {
+        docId,
+        fileName: current.fileName,
+        docRevision: model.docRevision,
+        mode: model.mode,
+        restoredFromCheckpoint: loadFromWorking,
+        reloadedFrom: path.basename(sourcePath),
+        model,
+        snapshot,
+        audit,
+      };
+    });
+  }
+
+  async setWorkMode(docId: string, mode: WorkMode): Promise<DocumentModel> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+      session.setMode(mode);
+      const blocked = await this.commitSession(session, []);
+      if (blocked) throw new ForeignInvariantError(blocked);
+      const snapshot = await this.snapshotOf(session);
+      const audit = runLegalAudit(model);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      return model;
+    });
+  }
+
+  async applyManualEdit(
+    docId: string,
+    anchorId: string,
+    newText: string
+  ): Promise<{ result: ApplyResult; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+      let res = await this.guarded(session, () => session.applyManualEdit(anchorId, newText, this.defaultAuthor));
+      if (res.status === 'applied') {
+        const blocked = await this.commitSession(session, []);
+        if (blocked) res = { ...res, status: 'rejected', reason: blocked };
+      }
+      const snapshot = await this.snapshotOf(session);
+      const audit = runLegalAudit(model);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      return { result: res, model, snapshot, audit };
+    });
+  }
+
+  async resolveChange(
+    docId: string,
+    changeId: string,
+    action: 'accept' | 'reject'
+  ): Promise<{
+    result: ApplyResult;
+    decision?: LawyerDecisionRecord;
+    decisionMessage: string;
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+  }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+
+      const beforeSnap = await this.snapshotOf(session, 'none');
+      const targetChange = beforeSnap.trackedChanges.find((c) => c.changeId === changeId);
+      const targetAuthor = targetChange?.author || 'Nieznany';
+      // Keys of the foreign elements this decision may remove: the target and the changes in its paragraph (where
+      // related changes live). A related change outside them gets no exemption, so the guard refuses instead of
+      // passing; computing keys for every change cost 33 s with 300 foreign changes (R2 measurement).
+      const keysByChange = new Map(beforeSnap.trackedChanges
+        .filter((change) => change.changeId === changeId || (targetChange && change.anchorId === targetChange.anchorId))
+        .map((change) => [change.changeId, session.foreignChangeKeys([change.changeId])]));
+      // R5b-E (E1): the paragraph marks with a change of their own (`part:word/document.xml:w:ins:<w:id>`), keyed before the
+      // decision (one scan): folio decides such a mark together with a proposed paragraph and names it `chg_<w:id>`.
+      const markIds = beforeSnap.trackedChanges.filter((change) => /^part:word\/document\.xml:w:(?:ins|del):\d+$/.test(change.changeId)).map((change) => change.changeId);
+      const markKeys = markIds.length ? session.foreignChangeKeys(markIds) : [];
+
+      let res: ApplyResult = changeId.startsWith('pkg:')
+        ? { status: 'rejected', reason: targetChange?.resolutionMessage ?? 'Nie znaleziono zmiany w dokumencie.' }
+        : action === 'accept'
+          ? await this.guarded(session, () => session.acceptChange(changeId, this.defaultAuthor))
+          : await this.guarded(session, () => session.rejectChange(changeId, this.defaultAuthor));
+
+      let decision: LawyerDecisionRecord | undefined;
+      if (res.status === 'applied') {
+        const changeIds = [changeId];
+        for (const related of res.relatedChangeIds ?? []) {
+          if (!changeIds.includes(related)) changeIds.push(related);
+        }
+        // R5b-E (E1): a related change the engine decided with this one is keyed by its own id; folio names the mark of
+        // the paragraph before a proposed one `chg_<w:id>` while the list shows it as `part:word/document.xml:w:ins:<w:id>`
+        // (in another anchor), so its key is looked up by that w:id too.
+        const keysOf = (id: string): ForeignChangeKey[] => {
+          const known = keysByChange.get(id);
+          if (known) return known;
+          const number = /^chg_(\d+)$/.exec(id)?.[1];
+          return number === undefined ? [] : markKeys.filter((key) => key.revisionId === number);
+        };
+        const blocked = await this.commitSession(session, changeIds.flatMap(keysOf));
+        if (blocked) {
+          res = { ...res, status: 'rejected', reason: blocked };
+        } else {
+          decision = this.appendDecision(docId, {
+            decidedBy: this.defaultAuthor,
+            action,
+            targetAuthor,
+            count: changeIds.length,
+            changeIds,
+          });
+          this.appendLog(docId, {
+            tool: action === 'accept' ? 'accept_change' : 'reject_change',
+            status: 'applied',
+            anchorId: targetChange?.anchorId,
+            summary: `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę ${changeId} (${targetAuthor})`,
+            decision,
+          });
+          this.persistSession(session);
+        }
+      }
+
+      const snapshot = await this.snapshotOf(session);
+      const audit = runLegalAudit(model);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      const place = targetChange?.locationLabel;
+      const reasonNamesPlace = Boolean(res.reason && place && res.reason.includes(place));
+      const decisionMessage = decision
+        ? `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę i zapisano decyzję w .session.json.`
+        : [res.reason, place && !reasonNamesPlace ? `Miejsce zmiany ${place}.` : undefined].filter(Boolean).join(' ');
+      return { result: res, decision, decisionMessage, model, snapshot, audit };
+    });
+  }
+
+  async acceptAllChanges(docId: string, onlyAuthor?: string) {
+    const { count, ...result } = await this.resolveChangesByAuthor(docId, 'accept', onlyAuthor);
+    return { ...result, acceptedCount: count };
+  }
+
+  async rejectAllChanges(docId: string, author: string) {
+    if (!author.trim()) throw new Error('Wybierz autora zmian do zbiorczego odrzucenia.');
+    const { count, ...result } = await this.resolveChangesByAuthor(docId, 'reject', author);
+    return { ...result, rejectedCount: count };
+  }
+
+  private async resolveChangesByAuthor(
+    docId: string,
+    action: 'accept' | 'reject',
+    onlyAuthor?: string
+  ) {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+      this.readSidecar(model.sessionPath);
+      const beforeSnap = await this.snapshotOf(session, 'none');
+      // Only the changes this bulk decision may resolve need keys (see resolveChange).
+      const keysByChange = new Map(beforeSnap.trackedChanges
+        .filter((change) => !onlyAuthor || change.author === onlyAuthor)
+        .map((change) => [change.changeId, session.foreignChangeKeys([change.changeId])]));
+      const { targets, changeIds, flaggedChangeIds } = await this.guarded(session, () =>
+        session.resolveChangesByAuthor(action, onlyAuthor, beforeSnap.trackedChanges, this.defaultAuthor));
+      let blocked: string | null = null;
+      if (changeIds.length > 0) {
+        blocked = await this.commitSession(session, changeIds.flatMap((id) => keysByChange.get(id) ?? []));
+      }
+      const committedIds = blocked ? [] : changeIds;
+      const count = committedIds.length;
+      const listedCount = targets.length;
+      const resolved = new Set(committedIds);
+      const unresolved = targets.filter(({ changeId }) => !resolved.has(changeId))
+        .map(({ changeId, locationLabel }) => ({ changeId, locationLabel }));
+      const locations = [...new Set(unresolved.map(({ locationLabel }) => locationLabel))].sort();
+      const accepted = action === 'accept';
+      const countMessage = `Liczba ${accepted ? 'przyjętych' : 'odrzuconych'} zmian: ${count} z ${listedCount}.`;
+      const places = locations.length === 1 ? 'Miejsce' : 'Miejsca';
+      const decisionMessage = blocked
+        ? blocked
+        : flaggedChangeIds.length
+          ? `Nie przyjęto żadnej zmiany. Liczba zmian oznaczonych jako „do sprawdzenia”, które trzeba rozstrzygnąć pojedynczo: ${flaggedChangeIds.length}.`
+        : unresolved.length
+          ? `${countMessage} Liczba nierozstrzygniętych zmian: ${unresolved.length}. ${places}: ${locations.join(', ')}.`
+          : countMessage;
+
+      let decision: LawyerDecisionRecord | undefined;
+      if (count > 0 && !blocked) {
+        decision = this.appendDecision(docId, {
+          decidedBy: this.defaultAuthor,
+          action: accepted ? 'accept_all_by_author' : 'reject_all_by_author',
+          targetAuthor: onlyAuthor || 'Wszyscy autorzy',
+          count,
+          changeIds: committedIds,
+        });
+        this.appendLog(docId, {
+          tool: accepted ? 'accept_all_changes' : 'reject_all_changes',
+          status: 'applied',
+          summary: decisionMessage,
+          decision,
+        });
+        this.persistSession(session);
+      }
+
+      const snapshot = await this.snapshotOf(session);
+      const audit = runLegalAudit(model);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      return { count, listedCount, unresolved, decision, decisionMessage, model, snapshot, audit };
+    });
+  }
+
+  async resolveCommentThread(
+    docId: string,
+    commentId: string,
+    resolved: boolean
+  ): Promise<{ model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+      // A resolution that throws returns the engine to its last good bytes (guarded) before the error goes on.
+      if (await this.guarded(session, async () => session.setCommentResolved(commentId, resolved))) {
+        const blocked = await this.commitSession(session, []);
+        if (blocked) throw new ForeignInvariantError(blocked);
+      }
+      const snapshot = await this.snapshotOf(session);
+      const audit = runLegalAudit(model);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      return { model, snapshot, audit };
+    });
+  }
+
+  /**
+   * R4h A: matches the comments of the package with the identities the hub holds (see CommentIdentity), gives a new identity
+   * to every comment that none of them fits, and forgets identities that no mark depends on. Returns the identity of every
+   * comment by its number in the package, and the identities that were found.
+   */
+  private async reconcileIdentities(docId: string, bytes: Uint8Array): Promise<{ byWid: Map<string, CommentIdentity>; found: Set<string> }> {
+    const records = await listCommentRecords(bytes);
+    const hash = (text: string) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 24);
+    const known = this.identities.get(docId) ?? [];
+    const taken = new Set<CommentIdentity>();
+    const byWid = new Map<string, CommentIdentity>();
+    const unmatched = records.map((record) => ({ record, wid: record.id.replace(/^c_/, ''), textHash: hash(record.text) }));
+    const claim = (entry: typeof unmatched[number], identity: CommentIdentity) => {
+      taken.add(identity);
+      identity.wid = entry.wid;
+      identity.author = entry.record.author;
+      identity.textHash = entry.textHash;
+      if (entry.record.durableId) identity.durableId = entry.record.durableId;
+      if (entry.record.paraIds.length > 0) identity.paraIds = entry.record.paraIds;
+      identity.preview = entry.record.text.slice(0, 60);
+      byWid.set(entry.wid, identity);
+    };
+    // R4j: the identity of a comment is its w14:paraId (unique in the package, below 0x80000000) and nothing else: no inference from
+    // the number, the author or the text, which a save can swap, copy or edit. A comment without a usable paraId has no identity.
+    // An identity whose paraId is now on a comment of another author, repeated, or gone, is not found: a mark or a selection that
+    // depended on it fails closed, and it is never given to another comment.
+    for (const entry of unmatched) {
+      if (entry.record.paraIds.length === 0) continue;
+      const identity = known.find((candidate) => candidate.paraIds?.some((paraId) => entry.record.paraIds.includes(paraId)));
+      if (identity) {
+        if (!taken.has(identity) && identity.author === entry.record.author) claim(entry, identity);
+        continue;
+      }
+      const created: CommentIdentity = { id: `cm_${crypto.randomBytes(6).toString('hex')}`, wid: entry.wid, author: entry.record.author, textHash: entry.textHash, paraIds: entry.record.paraIds };
+      known.push(created);
+      claim(entry, created);
+    }
+    const marks = this.internalComments.get(docId) ?? [];
+    const referenced = new Set(marks.map((mark) => mark.commentId));
+    this.identities.set(docId, known.filter((identity) => taken.has(identity) || referenced.has(identity.id)));
+    const found = new Set([...taken].map((identity) => identity.id));
+    this.foundIdentities.set(docId, found);
+    return { byWid, found };
+  }
+
+  /** R4i: the marks "internal" whose comment is not in the file any more (they block the redline export until the lawyer decides). */
+  private lostMarksOf(docId: string): Array<{ stableId: string; preview: string }> {
+    const found = this.foundIdentities.get(docId) ?? new Set<string>();
+    const known = this.identities.get(docId) ?? [];
+    return (this.internalComments.get(docId) ?? [])
+      .filter((mark) => !found.has(mark.commentId))
+      .map((mark) => ({ stableId: mark.commentId, preview: known.find((identity) => identity.id === mark.commentId)?.preview ?? '' }));
+  }
+
+  /** R4h A: the comments of the snapshot with their identity, the mark "internal" and (for the assistant) the fingerprint of the thread. */
+  private async decorateComments(session: EngineSession, comments: CommentThread[]): Promise<CommentThread[]> {
+    const docId = session.projection.docId;
+    if (comments.length === 0) {
+      this.foundIdentities.set(docId, new Set());
+      return comments;
+    }
+    let byWid = new Map<string, CommentIdentity>();
+    const fingerprints = new Map<string, string>();
+    try {
+      byWid = (await this.reconcileIdentities(docId, session.lastGoodBytes)).byWid;
+      for (const thread of await listAssistantThreads(session.lastGoodBytes)) fingerprints.set(thread.id, thread.fingerprint);
+    } catch {
+      return comments;
+    }
+    const marked = new Set((this.internalComments.get(docId) ?? []).map((mark) => mark.commentId));
+    const describe = (item: { id: string; ooxmlId?: string }) => {
+      const wid = item.ooxmlId ?? item.id.replace(/^c_/, '');
+      const identity = byWid.get(wid);
+      const fingerprint = fingerprints.get(`c_${wid}`);
+      return { ...(identity ? { stableId: identity.id } : {}), ...(fingerprint ? { fingerprint } : {}), identity };
+    };
+    return comments.map((thread) => {
+      const { identity, ...extra } = describe(thread);
+      return {
+        ...thread, ...extra, ...(identity && marked.has(identity.id) ? { internal: true } : {}),
+        replies: thread.replies.map((reply) => { const { identity: _unused, ...replyExtra } = describe(reply); return { ...reply, ...replyExtra }; }),
+      };
+    });
+  }
+
+  /**
+   * The id a comment has in the package (`c_` and its w:id) for the id the window shows. The two differ for a comment the
+   * assistant just wrote with the older engine; the number is assigned when the working copy is serialised. An unknown id stays as it is.
+   */
+  private byteCommentId(session: EngineSession, id: string): string {
+    const model = session.projection;
+    const found = [...model.comments, ...model.comments.flatMap((thread) => thread.replies)].find((comment) => comment.id === id);
+    return found?.ooxmlId ? `c_${found.ooxmlId}` : id;
+  }
+
+  /**
+   * R4g D9: deletes a whole thread of the assistant (its comment and every reply, whoever wrote it) from the working copy.
+   * The hub states the numbers and deletes only on the lawyer's confirmation; a session log entry records it.
+   */
+  async deleteAssistantCommentThread(
+    docId: string,
+    commentId: string,
+    confirm: boolean,
+  ): Promise<{ removedComments: number; removedRepliesByOthers: number; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+      const bytes = await session.serialize();
+      const { byWid } = await this.reconcileIdentities(docId, bytes);
+      const byStable = [...byWid.values()].find((candidate) => candidate.id === commentId);
+      const wanted = byStable ? `c_${byStable.wid}` : this.byteCommentId(session, commentId);
+      const thread = (await listAssistantThreads(bytes)).find((candidate) => candidate.id === wanted);
+      if (!thread) throw new Error(`Nie ma komentarza Asystenta o identyfikatorze ${commentId}.`);
+      if (confirm !== true) {
+        throw new Error(`Usunięcie wątku komentarzy Asystenta: liczba komentarzy: ${thread.comments + thread.repliesByOthers}, w tym odpowiedzi innych autorów: ${thread.repliesByOthers}. Potwierdź usunięcie.`);
+      }
+      const left = await excludeAssistantComments(bytes, 'Asystent', { only: new Set([wanted]) });
+      await assertWellFormedDocxXml(Buffer.from(left.buffer), Buffer.from(session.lastGoodBytes));
+      const next = await this.openSession(left.buffer, {
+        docId, fileName: model.fileName, originalPath: model.originalPath, workingPath: model.workingPath,
+        sessionPath: model.sessionPath, originalSha256: model.originalSha256, mode: model.mode,
+        docRevision: model.docRevision, lastCheckpointAt: model.lastCheckpointAt,
+      });
+      next.restorePersisted({ docRevision: model.docRevision + 1, mode: model.mode, metadata: session.exportMetadata() });
+      this.sessions.set(docId, next);
+      try {
+        await this.writeVerifiedCopy(docId, next, []);
+      } catch (error) {
+        this.sessions.set(docId, session);
+        throw error;
+      }
+      // The identities of the deleted comments go with them, so a comment written later cannot take them over.
+      const gone = new Set(thread.memberIds.map((id) => byWid.get(id.replace(/^c_/, ''))?.id).filter((id): id is string => Boolean(id)));
+      this.internalComments.set(docId, (this.internalComments.get(docId) ?? []).filter((mark) => !gone.has(mark.commentId)));
+      this.identities.set(docId, (this.identities.get(docId) ?? []).filter((identity) => !gone.has(identity.id)));
+      this.appendLog(docId, {
+        tool: 'delete_comment_thread',
+        status: 'applied',
+        summary: `Usunięto wątek komentarzy Asystenta ${commentId}: liczba komentarzy: ${left.removed}, w tym odpowiedzi innych autorów: ${left.removed - left.removedAssistant}.`,
+      });
+      this.persistSession(next);
+      const snapshot = await this.snapshotOf(next);
+      const audit = runLegalAudit(next.projection);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model: next.projection, snapshot, audit } });
+      return { removedComments: left.removed, removedRepliesByOthers: left.removed - left.removedAssistant, model: next.projection, snapshot, audit };
+    });
+  }
+
+  /**
+   * R4g B5: the lawyer marks a comment of their own internal (or takes the mark off). Only the session file changes; the
+   * docx does not, and the comment stays in the working copy. The exports for the other side leave it out.
+   */
+  async setCommentInternal(
+    docId: string,
+    commentId: string,
+    internal: boolean,
+  ): Promise<{ model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
+    if (typeof internal !== 'boolean') throw new Error('Pole internal musi być wartością logiczną (true lub false).');
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      if (internal && session.engine !== 'folio') throw new Error(needsFolioMessage('Oznaczanie komentarzy jako wewnętrznych'));
+      const model = session.projection;
+      const bytes = await session.serialize();
+      const { byWid, found } = await this.reconcileIdentities(docId, bytes);
+      // R4i: a mark whose comment is not in the file is taken off by its own identifier (only the lawyer decides; nothing is moved).
+      const lostMark = (this.internalComments.get(docId) ?? []).find((mark) => mark.commentId === commentId && !found.has(mark.commentId));
+      if (lostMark && !internal) {
+        this.internalComments.set(docId, (this.internalComments.get(docId) ?? []).filter((mark) => mark !== lostMark));
+        this.identities.set(docId, (this.identities.get(docId) ?? []).filter((candidate) => candidate.id !== commentId || found.has(candidate.id)));
+        this.exportInfoCache.delete(session);
+        this.appendLog(docId, { tool: 'mark_comment_internal', status: 'applied', summary: `Zdjęto oznaczenie „wewnętrzny” z komentarza, którego nie odnaleziono w pliku (${commentId}).` });
+        this.persistSession(session);
+        const snapshot = await this.snapshotOf(session);
+        const audit = runLegalAudit(model);
+        this.audits.set(docId, audit);
+        this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        return { model, snapshot, audit };
+      }
+      const identity = [...byWid.values()].find((candidate) => candidate.id === commentId) ?? byWid.get(this.byteCommentId(session, commentId).replace(/^c_/, ''));
+      if (!identity) throw new Error(`Nie ma komentarza o identyfikatorze ${commentId}.`);
+      if (!this.ownAuthors(docId).has(identity.author) || identity.author === 'Asystent') {
+        throw new Error('Tylko własne komentarze prawnika można oznaczyć jako wewnętrzne; komentarze Asystenta są wewnętrzne domyślnie, a cudzych komentarzy nie zmieniamy.');
+      }
+      const others = (this.internalComments.get(docId) ?? []).filter((mark) => mark.commentId !== identity.id);
+      this.internalComments.set(docId, internal ? [...others, { commentId: identity.id }] : others);
+      this.exportInfoCache.delete(session);
+      this.appendLog(docId, {
+        tool: 'mark_comment_internal',
+        status: 'applied',
+        summary: internal ? `Oznaczono komentarz ${commentId} jako wewnętrzny: nie trafi do wersji dla drugiej strony.` : `Zdjęto oznaczenie „wewnętrzny” z komentarza ${commentId}.`,
+      });
+      this.persistSession(session);
+      const snapshot = await this.snapshotOf(session);
+      const audit = runLegalAudit(model);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      return { model, snapshot, audit };
+    });
+  }
+
+  /**
+   * R-WC5 (G4): lawyer explicitly confirms (or revokes) an author alias (e.g. "WordCraft User",
+   * "Author", or a variant of the lawyer's name) as their own author for this document.
+   * Persisted additively in X.asystent.session.json (`confirmedAuthorAliases`). Never runs silently.
+   */
+  async setAuthorAlias(
+    docId: string,
+    alias: string,
+    treatAsOwn = true,
+  ): Promise<{
+    docId: string;
+    alias: string;
+    treatAsOwn: boolean;
+    confirmedAuthorAliases: string[];
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+  }> {
+    if (typeof alias !== 'string' || !alias.trim()) {
+      throw new Error('Podaj nazwę aliasu autora.');
+    }
+    if (typeof treatAsOwn !== 'boolean') {
+      throw new Error('Pole treatAsOwn musi być wartością logiczną (true lub false).');
+    }
+    const illegal = findXmlIllegalCharacter(alias);
+    if (illegal) throw new Error(authorIllegalCharacterMessage(illegal));
+    if (isAssistantName(alias)) {
+      throw new Error('Nazwy „Asystent” nie można dodać jako aliasu własnego autora — zmiany Asystenta są już obsługiwane osobno.');
+    }
+    if (alias === this.defaultAuthor) {
+      throw new Error(`Nazwa „${this.defaultAuthor}” jest już głównym nazwiskiem prawnika w tej sesji.`);
+    }
+
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new DocumentNotFoundError(docId);
+      const model = session.projection;
+      const current = this.confirmedAliasesOf(docId);
+
+      if (treatAsOwn && !current.includes(alias)) {
+        const snap = await this.snapshotOf(session, 'none');
+        const presentAuthors = new Set<string>();
+        for (const ch of snap.trackedChanges) presentAuthors.add(ch.author);
+        for (const thread of snap.comments) {
+          presentAuthors.add(thread.author);
+          for (const reply of thread.replies) presentAuthors.add(reply.author);
+        }
+        if (!presentAuthors.has(alias)) {
+          throw new Error(`Nie znaleziono w dokumencie otwartych zmian ani komentarzy autora „${alias}”.`);
+        }
+      }
+
+      const next = treatAsOwn
+        ? Array.from(new Set([...current, alias]))
+        : current.filter((item) => item !== alias);
+      if (next.length > 0) this.confirmedAuthorAliases.set(docId, next);
+      else this.confirmedAuthorAliases.delete(docId);
+
+      this.exportInfoCache.delete(session);
+      this.latestExports.delete(`${docId}:clean`);
+      this.latestExports.delete(`${docId}:redline`);
+      this.latestExports.delete(`${docId}:pdf`);
+
+      this.appendLog(docId, {
+        tool: 'confirm_author_alias',
+        status: 'applied',
+        summary: treatAsOwn
+          ? `Potwierdzono alias „${alias}” jako własnego autora („${this.defaultAuthor}”) w tym dokumencie.`
+          : `Cofnięto potwierdzenie aliasu „${alias}” jako własnego autora w tym dokumencie.`,
+      });
+      this.persistSession(session);
+
+      const snapshot = await this.snapshotOf(session, 'full');
+      const audit = runLegalAudit(model);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      return {
+        docId,
+        alias,
+        treatAsOwn,
+        confirmedAuthorAliases: next,
+        model,
+        snapshot,
+        audit,
+      };
+    });
+  }
+
+  /**
+   * Everything an export does up to the moment the file is written: the checks of the name and of the other
+   * authors' changes, the bytes, the author swap, the leak scan, the XML check and the guard of the other authors'
+   * elements. The export writes what this returns; the lists of what blocks an export (EKS-08) run this same
+   * function in memory and keep its refusal, so a button is active exactly when the export succeeds.
+   */
+  private async prepareExport(
+    session: EngineSession,
+    mode: ExportMode,
+    lawyerAuthor: string | undefined,
+    options: ExportOptions,
+    /** A trial export for the lists of blockers: the gate of the flags is the lawyer's to open, so a trial does not apply it. */
+    trial = false,
+    precomputed?: {
+      snapshot?: DocumentSnapshot;
+      serialized?: Uint8Array;
+      hidden?: Awaited<ReturnType<typeof findHiddenText>>;
+      assistantCommentCount?: number;
+      canonicalNamespacesChecked?: boolean;
+    },
+  ): Promise<PreparedExport> {
+    const model = session.projection;
+    const docId = model.docId;
+    this.readSidecar(model.sessionPath);
+    const targetAuthor = (lawyerAuthor || this.defaultAuthor).trim() || 'Radca Prawny';
+
+    // TC-12b: reuse a verified trial export prepared for the exact same revision, bytes, author, options and minute
+    // so openDocument + exportForClient does not run a redundant full export pass when nothing changed.
+    if (
+      !trial &&
+      options.assistantComments !== 'include' &&
+      options.includeAssistantCommentIds === undefined &&
+      options.hiddenText === undefined &&
+      options.confirmFlaggedAcceptance !== true
+    ) {
+      const cacheEntry = this.exportInfoCache.get(session);
+      const cached = cacheEntry && cacheEntry.revision === model.docRevision ? cacheEntry.prepared?.[mode] : undefined;
+      if (
+        cached &&
+        !cached.hasHiddenText &&
+        cached.prepared.flaggedChanges.length === 0 &&
+        cached.sourceBytes === session.lastGoodBytes &&
+        cached.originalBytes === this.originalBytes.get(docId) &&
+        cached.targetAuthor === targetAuthor &&
+        cached.minute === roundDateToMinuteIso() &&
+        cached.internalKey === (this.internalComments.get(docId) ?? []).map((mark) => mark.commentId).sort().join('\u0000') &&
+        cached.ownKey === [...this.ownAuthors(docId)].sort().join('\u0000') &&
+        cached.aliasesKey === this.confirmedAliasesOf(docId).join('\u0000')
+      ) {
+        return cached.prepared;
+      }
+    }
+
+    // R4c: names are read by the usual prefixes, so a package that binds a known namespace to another one is refused first
+    // (the same refusal in the trial export that builds the lists, so the button is off for it).
+    if (!precomputed?.canonicalNamespacesChecked) {
+      await assertCanonicalNamespaces(session.lastGoodBytes);
+    }
+
+    if (isAssistantName(targetAuthor)) throw new Error(assistantExportNameMessage);
+    const illegalInAuthor = findXmlIllegalCharacter(targetAuthor);
+    if (illegalInAuthor) throw new Error(authorIllegalCharacterMessage(illegalInAuthor));
+    {
+      const own = this.ownAuthors(docId);
+      const targetName = normaliseAuthorName(targetAuthor);
+      if (!own.has(targetAuthor)) {
+        const parts = await readForeignPackageParts(session.lastGoodBytes);
+        const taken = collectForeignElements(parts, own).some((element) =>
+          !element.unrecordedAuthor && !element.conflictingAuthors && normaliseAuthorName(element.author) === targetName);
+        if (taken) {
+          throw new Error('Nie można zapisać wersji dla klienta pod nazwiskiem innego autora tego dokumentu. Wpisz własne nazwisko.');
+        }
+      }
+    }
+
+    const flaggedChanges: PreparedExport['flaggedChanges'] = [];
+    const ordinaryChanges: PreparedExport['ordinaryChanges'] = [];
+    // PRD review pkt 1: Hard block on clean export (.final.docx) if ANY open foreign Track Change remains
+    if (mode === 'clean') {
+      const own = this.ownAuthors(docId);
+      const snapshot = precomputed?.snapshot ?? await this.snapshotOf(session, 'none');
+      const foreignChanges = snapshot.trackedChanges.filter(
+        (c) => !own.has(c.author)
+      );
+      const unresolved = snapshot.trackedChanges.filter((change) =>
+        change.resolutionMessage && isCleanExportBlockedByChange(change, this.defaultAuthor, own));
+      const explained = [...new Set(unresolved.flatMap(({ resolutionMessage }) =>
+        resolutionMessage && (resolutionMessage.includes('blokuje plik .final.docx') ||
+          resolutionMessage.startsWith('Eksport czysty (.final.docx) jest zablokowany.')) ? [resolutionMessage] : []
+      ))].sort();
+      if (explained.length > 0) throw new Error(explained.join(' '));
+      const unresolvedLocations = [...new Set(unresolved.map((change) => change.locationLabel))].sort();
+      const places = unresolvedLocations.length === 1 ? 'Miejsce' : 'Miejsca';
+      const unresolvedMessage = `Liczba zmian, których LexDocx nie może rozstrzygnąć: ${unresolved.length}. ${places}: ${unresolvedLocations.join(', ')}.`;
+      if (unresolved.some((change) => !foreignChanges.includes(change))) {
+        throw new Error(`Eksport czysty (.final.docx) jest zablokowany. ${unresolvedMessage}`);
+      }
+      if (foreignChanges.length > 0) {
+        const uniqueAuthors = Array.from(new Set(foreignChanges.map((c) => c.author.trim() || 'autor nieznany'))).join(', ');
+        const locations = [...new Set(foreignChanges.filter((change) => change.partName && change.partName !== 'word/document.xml').map((change) => change.locationLabel))].sort();
+        const outsideBody = locations.length
+          ? ` ${locations.length === 1 ? 'Miejsce' : 'Miejsca'} poza treścią główną: ${locations.join(', ')}.`
+          : '';
+        const instruction = unresolved.length
+          ? unresolvedMessage
+          : 'Przyjmij lub odrzuć każdą z tych zmian przed wygenerowaniem wersji czystej.';
+        const blockingForeignAuthors = new Set(foreignChanges.map((c) => c.author));
+        const blockingAliasWarnings = (snapshot.authorAliasWarnings ?? []).filter((w) =>
+          blockingForeignAuthors.has(w.alias),
+        );
+        const aliasHint = buildCleanExportAliasHint(blockingAliasWarnings, this.defaultAuthor);
+        throw new Error(
+          `Eksport czysty (.final.docx) jest zablokowany: pozostały otwarte zmiany innych autorów (liczba zmian: ${foreignChanges.length}, autorzy: ${uniqueAuthors}).${outsideBody} ${instruction}${aliasHint}`
+        );
+      }
+      // DEC-04 / A10: the clean export accepts the changes of the assistant and of the lawyer; one that still carries a
+      // verification flag is accepted only on the explicit confirmation that comes with the call.
+      const flaggedIds = new Set(flaggedChangeIds(snapshot.trackedChanges, own));
+      const flagged = [...new Map(snapshot.trackedChanges
+        .filter((change) => flaggedIds.has(change.changeId))
+        .map((change) => [change.changeId, change])).values()];
+      if (flagged.length > 0 && !trial) {
+        if (options.confirmFlaggedAcceptance !== true) throw new Error(flaggedAcceptanceMessage(flagged));
+        // R4b: the confirmation is for exactly the changes and the revision the lawyer saw, not for "any flags".
+        const confirmedIds = options.confirmedChangeIds;
+        const confirmedRevision = options.confirmedDocRevision;
+        if (confirmedIds === undefined || confirmedRevision === undefined) throw new Error(confirmationWithoutIdsMessage);
+        const confirmed = new Set(confirmedIds);
+        const unconfirmed = [...flaggedIds].filter((id) => !confirmed.has(id)).length;
+        const currentRevision = session.projection.docRevision;
+        if (unconfirmed > 0 || confirmed.size !== flaggedIds.size || confirmedRevision !== currentRevision) {
+          throw new Error(flaggedConfirmationStaleMessage(confirmed.size, flaggedIds.size, unconfirmed, confirmedRevision, currentRevision));
+        }
+        // R4c: the same ids in the same revision can still stand for another content (a file edited outside the editor).
+        const confirmedFingerprints = options.confirmedFingerprints;
+        if (confirmedFingerprints === undefined) throw new Error(confirmationWithoutFingerprintsMessage);
+        const changedContent = flagged.filter((change) => confirmedFingerprints[change.changeId] !== changeFingerprint(change)).length;
+        if (changedContent > 0) throw new Error(flaggedContentChangedMessage(changedContent));
+      }
+      flaggedChanges.push(...flagged.map((change) => ({ changeId: change.changeId, author: change.author })));
+      // R4g D8: the other changes of the assistant and of the lawyer that the clean export accepts.
+      ordinaryChanges.push(...[...new Map(snapshot.trackedChanges
+        .filter((change) => own.has(change.author) && !flaggedIds.has(change.changeId))
+        .map((change) => [change.changeId, change])).values()].map((change) => ({ changeId: change.changeId, author: change.author })));
+      // R4h D8: tracked changes of formatting (w:rPrChange, w:pPrChange, ...) of the same authors are accepted by the same export.
+      const listed = new Set(ordinaryChanges.map((change) => change.changeId));
+      ordinaryChanges.push(...(await listFormattingRevisions(session.lastGoodBytes))
+        .filter((revision) => own.has(revision.author) && !listed.has(revision.changeId))
+        .map((revision) => ({ changeId: revision.changeId, author: revision.author })));
+    }
+
+    const forbiddenLeakTokens = [
+      'Asystent',
+      // The path is compared as a path (A5): the name of the case folder alone is an ordinary word ("Umowy", "Kowalski").
+      this.realWorkspaceDir,
+      model.docId,
+      ...modelTokens,
+    ];
+
+    // The engine serialises the working copy; from here on the export layer works on bytes only.
+    let serialized = precomputed?.serialized ?? await session.serialize();
+    // R4g B4: hidden text travels to the other side unless the lawyer decides. A trial export (the lists of blockers) does not
+    // apply the decision: the sentence is added to the lists by exportInfo, so the other blockers stay visible.
+    let hiddenDecision: PreparedExport['hiddenText'];
+    const hidden = precomputed?.hidden ?? await findHiddenText(serialized);
+    if (hidden.length > 0 && !trial) {
+      const decision = options.hiddenText;
+      if (decision === undefined) throw new Error(hiddenTextMessage(hidden));
+      if (decision.fingerprint !== hiddenTextFingerprint(hidden)) throw new Error(hiddenTextStaleMessage);
+      if (decision.action === 'remove') serialized = (await removeHiddenText(serialized)).buffer;
+      hiddenDecision = { action: decision.action, places: hiddenTextPlaces(hidden), remaining: hiddenTextPlaces(hidden) };
+    }
+    let assistantCommentsExcluded: number | undefined;
+    let assistantCommentsIncluded: number | undefined;
+    let otherCommentsExcluded: number | undefined;
+    let guardBaseline: Uint8Array | undefined;
+    if (mode === 'redline') {
+      // KOM-05 / A24: the assistant's comments are internal unless the lawyer chose to send them (all, or chosen threads, R4g D6).
+      // R4g B5: the comments of the lawyer marked internal never go.
+      const { byWid, found } = await this.reconcileIdentities(docId, serialized);
+      const marks = this.internalComments.get(docId) ?? [];
+      const lost = marks.filter((mark) => !found.has(mark.commentId));
+      // R4h A: a mark that cannot be found again fails closed: nothing leaves until the lawyer decides.
+      if (lost.length > 0) {
+        const known = this.identities.get(docId) ?? [];
+        throw new Error(internalMarkLostMessage(lost.map((mark) => known.find((identity) => identity.id === mark.commentId)?.preview ?? '')));
+      }
+      const internal = new Set(marks.map((mark) => `c_${[...byWid.values()].find((identity) => identity.id === mark.commentId)!.wid}`));
+      // R4j: a thread is picked by the identity of its comment, never by a package number.
+      const asPackageId = (id: string): string => {
+        const identity = [...byWid.values()].find((candidate) => candidate.id === id);
+        return identity ? `c_${identity.wid}` : `nieznany:${id}`;
+      };
+      let wanted: string[] | undefined;
+      if (options.includeAssistantCommentIds !== undefined) {
+        if (session.engine !== 'folio') throw new Error(needsFolioMessage('Wybór wątków komentarzy Asystenta do wysłania'));
+        const fingerprints = options.includeAssistantCommentFingerprints;
+        if (fingerprints === undefined) throw new Error(threadFingerprintsMissingMessage);
+        const threads = await listAssistantThreads(serialized);
+        wanted = options.includeAssistantCommentIds.map((id) => {
+          const thread = threads.find((candidate) => candidate.id === asPackageId(id));
+          if (!thread) throw new Error(`Nie ma komentarza Asystenta o identyfikatorze ${id}. Odśwież okno eksportu.`);
+          if (fingerprints[id] !== thread.fingerprint) throw new Error(threadChangedMessage(id));
+          return thread.id;
+        });
+      }
+      const total = precomputed?.assistantCommentCount ?? (await countAssistantComments(serialized)).total;
+      const keepAll = options.assistantComments === 'include';
+      if (keepAll && internal.size === 0) {
+        assistantCommentsExcluded = 0;
+        assistantCommentsIncluded = total;
+        otherCommentsExcluded = 0;
+      } else {
+        const exclusion = { keepAll, keep: new Set(wanted ?? []), internal };
+        const left = await excludeAssistantComments(serialized, 'Asystent', exclusion);
+        // R4h D: replies of other people leave with their thread; the guard of the other authors' elements compares with the file
+        // from which the same comments were taken out, so it still protects everything else.
+        if (left.removed > left.removedAssistant) guardBaseline = (await excludeAssistantComments(session.lastGoodBytes, 'Asystent', exclusion)).buffer;
+        serialized = left.buffer;
+        assistantCommentsExcluded = left.removedAssistant;
+        assistantCommentsIncluded = Math.max(0, total - left.removedAssistant);
+        otherCommentsExcluded = left.removed - left.removedAssistant;
+      }
+    }
+    const exported = await exportBytesForClient(serialized, {
+      mode,
+      lawyerAuthor: targetAuthor,
+      forbiddenLeakTokens,
+      originalZipBytes: this.originalBytes.get(docId),
+      cleanRevisionAuthors: this.ownAuthors(docId),
+      remapAliases: this.confirmedAliasesOf(docId),
+      assistantCommentsLeftOut: mode === 'redline' && options.assistantComments !== 'include' && (assistantCommentsIncluded ?? 0) === 0,
+    });
+    const { buffer, leakAudit } = exported;
+
+    if (!leakAudit.passed) {
+      const findings = leakAudit.leaks.map((leak) => describeLeak(leak, model.docId, modelTokens)).sort();
+      throw new Error(`Anulowano eksport. ${findings.join(' ')}`);
+    }
+    await assertWellFormedDocxXml(buffer, this.originalBytes.get(docId));
+    {
+      const own = new Set(this.ownAuthors(docId));
+      own.add(targetAuthor);
+      const violation = await this.foreignViolation(guardBaseline ?? session.lastGoodBytes, buffer, [], mode === 'clean', false, own);
+      if (violation) throw new ForeignInvariantError(violation);
+    }
+    // R4h B4: what the journal says about the hidden text is read from the file that goes out, not from the decision.
+    if (hiddenDecision) hiddenDecision.remaining = hiddenTextPlaces(await findHiddenText(buffer));
+    return { targetAuthor, ...exported, assistantCommentsExcluded, assistantCommentsIncluded, otherCommentsExcluded, hiddenText: hiddenDecision, flaggedChanges, ordinaryChanges };
+  }
+
+  /** R4h C: the story anchors of the last good bytes; a package that cannot be read has none (the export itself refuses it). */
+  private async storyAnchorsOf(session: EngineSession): Promise<Awaited<ReturnType<typeof listStoryAnchors>>> {
+    try {
+      return await listStoryAnchors(session.lastGoodBytes);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * EKS-08: what stops each export, read from a trial export in memory (the same code as the real one) and kept for
+   * the revision of the document. The older analysis of the package adds its sentences after the one the export
+   * itself gave, so the lawyer reads every reason; an empty list always means that the export succeeds.
+   */
+  private async exportInfo(session: EngineSession, analysed: DocumentSnapshot): Promise<ExportInfo> {
+    const revision = session.projection.docRevision;
+    const cached = this.exportInfoCache.get(session);
+    if (cached && cached.revision === revision) return cached.info;
+    const docId = session.projection.docId;
+
+    // Precompute shared per-revision artifacts once so trial('redline') and trial('clean') do not re-read/re-scan the ZIP.
+    let canonicalNamespacesChecked = false;
+    try {
+      await assertCanonicalNamespaces(session.lastGoodBytes);
+      canonicalNamespacesChecked = true;
+    } catch {
+      // let trial() surface the exact refusal message
+    }
+    let serialized: Uint8Array | undefined;
+    try {
+      serialized = await session.serialize();
+    } catch {
+      // let trial() surface the exact refusal message
+    }
+    let assistantComments = 0;
+    try {
+      assistantComments = (await countAssistantComments(serialized ?? session.lastGoodBytes)).total;
+    } catch {
+      assistantComments = 0;
+    }
+    let hidden: Awaited<ReturnType<typeof findHiddenText>> = [];
+    let hiddenChecked = false;
+    try {
+      hidden = await findHiddenText(serialized ?? session.lastGoodBytes);
+      hiddenChecked = true;
+    } catch {
+      // a package that cannot be read is refused by the export itself
+    }
+
+    const preparedCache: Partial<Record<ExportMode, {
+      sourceBytes: Uint8Array;
+      originalBytes: Buffer | undefined;
+      targetAuthor: string;
+      minute: string;
+      ownKey: string;
+      aliasesKey: string;
+      internalKey: string;
+      hasHiddenText: boolean;
+      prepared: PreparedExport;
+    }>> = {};
+    const ownKey = [...this.ownAuthors(docId)].sort().join('\u0000');
+    const aliasesKey = this.confirmedAliasesOf(docId).join('\u0000');
+    const internalKey = (this.internalComments.get(docId) ?? []).map((mark) => mark.commentId).sort().join('\u0000');
+
+    const trial = async (mode: ExportMode, options: ExportOptions, known: readonly string[] = [], cacheResult = false): Promise<string[]> => {
+      try {
+        const prepared = await this.prepareExport(session, mode, this.defaultAuthor, options, true, {
+          snapshot: analysed,
+          serialized,
+          hidden: hiddenChecked ? hidden : undefined,
+          assistantCommentCount: serialized ? assistantComments : undefined,
+          canonicalNamespacesChecked,
+        });
+        if (cacheResult) {
+          preparedCache[mode] = {
+            sourceBytes: session.lastGoodBytes,
+            originalBytes: this.originalBytes.get(docId),
+            targetAuthor: prepared.targetAuthor,
+            minute: prepared.exportDateMinute,
+            ownKey,
+            aliasesKey,
+            internalKey,
+            hasHiddenText: hidden.length > 0,
+            prepared,
+          };
+        }
+        return [];
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return [...new Set([message, ...known])];
+      }
+    };
+
+    const info: ExportInfo = {
+      assistantComments,
+      redline: await trial('redline', { assistantComments: 'exclude' }, analysed.clientExportBlockers ?? [], true),
+      clean: await trial('clean', {}, analysed.cleanExportBlockers ?? analysed.clientExportBlockers ?? [], true),
+    };
+    if (assistantComments > 0) info.redlineWithComments = await trial('redline', { assistantComments: 'include' }, analysed.clientExportBlockers ?? []);
+    // R4g B4: undecided hidden text blocks both exports until the lawyer decides on the export screen.
+    if (hidden.length > 0) {
+      const message = hiddenTextMessage(hidden);
+      info.hiddenText = { places: hiddenTextPlaces(hidden), locations: hidden.map((finding) => `${finding.place}: ${finding.runs}`), message, fingerprint: hiddenTextFingerprint(hidden), previews: hiddenTextPreviews(hidden) };
+      info.redline = [message, ...info.redline];
+      info.clean = [message, ...info.clean];
+      if (info.redlineWithComments) info.redlineWithComments = [message, ...info.redlineWithComments];
+    }
+    // R-PDF-F (additive): detect fonts outside the 8 bundled @stll/folio-fonts families so both UI and MCP can warn before PDF export.
+    try {
+      const missingFonts = await detectMissingPdfFonts(session.lastGoodBytes);
+      if (missingFonts.length > 0) {
+        info.missingFonts = missingFonts;
+      }
+    } catch {
+      // ignore unreadable package; PDF export itself handles verification
+    }
+    this.exportInfoCache.set(session, { revision, info, prepared: preparedCache });
+    return info;
+  }
+
+  async exportForClient(
+    docId: string,
+    mode: unknown,
+    lawyerAuthor?: string,
+    rawOptions: ExportOptions = {},
+  ): Promise<ExportResult> {
+    if (mode !== 'clean' && mode !== 'redline') {
+      throw new Error('Pole mode eksportu musi mieć wartość clean lub redline.');
+    }
+    const options = validateExportOptions(rawOptions);
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+
+      // R-WC1 / G2: refuse exporting stale memory when X.docx or X.asystent.docx changed on disk.
+      this.assertNoExternalChange(docId, model.originalPath, model.workingPath, 'export');
+
+      const suffix = mode === 'redline' ? '.klient.docx' : '.final.docx';
+      const outputPath = this.resolveDerivedOutputPath(model.originalPath, suffix);
+      const preCheck = this.checkDerivedOutputTarget(outputPath);
+      if (preCheck.refusal) throw new Error(preCheck.refusal);
+      this.assertDerivedOutputOverwrite(outputPath, preCheck.exists, options.overwrite === true);
+
+      const prepared = await this.prepareExport(session, mode, lawyerAuthor, options);
+      const { targetAuthor, buffer, exportDateMinute, authorRemappedCount, revisionDateUpdatedCount, rsidStrippedCount, assistantLeakCount, leakAudit } = prepared;
+
+      this.assertNoExternalChange(docId, model.originalPath, model.workingPath, 'export');
+      const writeCheck = this.checkDerivedOutputTarget(outputPath);
+      if (writeCheck.refusal) throw new Error(writeCheck.refusal);
+      this.assertDerivedOutputOverwrite(outputPath, writeCheck.exists, options.overwrite === true);
+      writeFileAtomicSync(outputPath, buffer);
+      const exportStamp = stampFile(outputPath);
+      if (exportStamp) this.exportStamps.set(outputPath, exportStamp);
+
+      const currentOriginalSha = this.sha256File(model.originalPath);
+      const originalIntact = currentOriginalSha === model.originalSha256;
+      const outputFileName = path.basename(outputPath);
+      // R4k: the link names THIS export (the sha256 of the file just written); a newer export or a changed document retires it.
+      // The id is the start of the file's sha256 plus a number that grows with every export, so two exports with the same bytes still have their own links.
+      const fileSha = crypto.createHash('sha256').update(buffer).digest('hex');
+      this.exportSequence += 1;
+      const exportId = `${fileSha.slice(0, 24)}-${this.exportSequence}`;
+      this.latestExports.set(`${docId}:${mode}`, { exportId, sha256: fileSha, docRevision: model.docRevision });
+
+      this.appendLog(docId, {
+        tool: 'export_for_client',
+        status: 'applied',
+        summary: `Wyeksportowano ${outputFileName} (${mode === 'redline' ? 'wersja z rejestracją zmian' : 'wersja czysta finalna'}, autor: ${targetAuthor}, skan pakietu: ${polishCount(leakAudit.scannedFiles, 'plik', 'pliki', 'plików')}, liczba wykrytych par plik–niedozwolony ciąg: ${leakAudit.leaks.length}).`,
+      });
+      if (prepared.hiddenText) {
+        this.appendLog(docId, {
+          tool: 'export_for_client',
+          status: 'applied',
+          summary: hiddenTextLogSentence(prepared.hiddenText, outputFileName),
+        });
+      }
+      const cleanDecisionKey =
+        mode === 'clean' && (prepared.flaggedChanges.length > 0 || prepared.ordinaryChanges.length > 0)
+          ? `${model.docRevision}:${prepared.flaggedChanges.map((c) => c.changeId).sort().join(',')}:${prepared.ordinaryChanges.map((c) => c.changeId).sort().join(',')}`
+          : null;
+      if (prepared.flaggedChanges.length > 0) {
+        // DEC-04: what the clean export accepted on the lawyer's confirmation is a decision, and the journal says so.
+        const authors = [...new Set(prepared.flaggedChanges.map((change) => change.author))].join(', ');
+        const decision = this.appendDecision(docId, {
+          decidedBy: this.defaultAuthor,
+          action: 'accept', // Trop contract: only the existing action values; "at export" is in the session log entry below.
+          targetAuthor: authors,
+          count: prepared.flaggedChanges.length,
+          changeIds: prepared.flaggedChanges.map((change) => change.changeId),
+          context: 'clean_export',
+        });
+        this.appendLog(docId, {
+          tool: 'export_for_client',
+          status: 'applied',
+          summary: `Przyjęto przy eksporcie: ${prepared.flaggedChanges.length} (zmiany oznaczone jako „do sprawdzenia”, autor: ${authors}; plik ${outputFileName}, na potwierdzenie prawnika).`,
+          decision,
+        });
+      }
+      // R4g D8: one summary entry per author for the ordinary changes the clean export accepted.
+      for (const author of [...new Set(prepared.ordinaryChanges.map((change) => change.author))]) {
+        const changeIds = prepared.ordinaryChanges.filter((change) => change.author === author).map((change) => change.changeId);
+        const decision = this.appendDecision(docId, {
+          decidedBy: this.defaultAuthor,
+          action: 'accept_all_by_author',
+          targetAuthor: author,
+          count: changeIds.length,
+          changeIds,
+          context: 'clean_export',
+        });
+        this.appendLog(docId, {
+          tool: 'export_for_client',
+          status: 'applied',
+          summary: `Przyjęto przy eksporcie czystym: ${changeIds.length} (zmiany bez oznaczenia „do sprawdzenia”, autor: ${author}; plik ${outputFileName}).`,
+          decision,
+        });
+      }
+      if (cleanDecisionKey) {
+        this.loggedCleanDecisionKey.set(docId, cleanDecisionKey);
+      }
+      this.persistSession(session);
+
+      return {
+        mode,
+        outputFileName,
+        outputPath,
+        authorMappedFrom: 'Asystent',
+        authorMappedTo: targetAuthor,
+        exportDateMinute,
+        authorRemappedCount,
+        revisionDateUpdatedCount,
+        rsidStrippedCount,
+        originalSha256: currentOriginalSha,
+        originalIntact,
+        assistantLeakCount,
+        leakAudit,
+        sizeBytes: buffer.byteLength,
+        downloadUrl: `/api/documents/${encodeURIComponent(docId)}/export/${mode}/download?export=${exportId}`,
+        exportId,
+        folioMarkupRemovedCount: prepared.folioMarkupRemovedCount,
+        ...(mode === 'redline'
+          ? { assistantCommentsExcluded: prepared.assistantCommentsExcluded, assistantCommentsIncluded: prepared.assistantCommentsIncluded, otherCommentsExcluded: prepared.otherCommentsExcluded }
+          : { flaggedChangesAccepted: prepared.flaggedChanges.length }),
+        ...(prepared.hiddenText ? { hiddenText: prepared.hiddenText } : {}),
+      };
+    });
+  }
+
+  /**
+   * R6c: exports a PDF of the clean final document (`X.final.pdf` next to `X.final.docx`)
+   * from the exact same clean bytes produced by `prepareExport(..., 'clean', ...)`, running
+   * `@stll/folio-core` `exportDocxToPdf` and the three R6c verification guards in a lazy worker thread.
+   */
+  async exportPdf(
+    docId: string,
+    lawyerAuthor?: string,
+    rawOptions: ExportPdfOptions = {},
+  ): Promise<ExportPdfResult> {
+    if (this.closed) {
+      return {
+        ok: false,
+        code: 'pdf_engine_failed',
+        reason: PDF_WORKER_SHUTDOWN_MESSAGE,
+      };
+    }
+
+    const trimmedDocId = typeof docId === 'string' ? docId.trim() : '';
+    if (!trimmedDocId) {
+      return {
+        ok: false,
+        code: 'invalid_request',
+        reason: PDF_HUB_SENTENCES.missingDocId,
+      };
+    }
+
+    let cleanOptions: ExportOptions;
+    try {
+      cleanOptions = validateExportOptions(rawOptions);
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'invalid_request',
+        reason: err instanceof Error ? err.message : 'Nieprawidłowe opcje eksportu PDF.',
+      };
+    }
+
+    const overwrite = rawOptions?.overwrite === true;
+    let warningConfirmation: { fingerprint: string; docRevision: number; docId: string; cleanContentSha256: string } | undefined;
+    if (rawOptions?.warningConfirmation !== undefined) {
+      const wc = rawOptions.warningConfirmation as unknown;
+      const obj = wc !== null && typeof wc === 'object' && !Array.isArray(wc) ? (wc as Record<string, unknown>) : null;
+      if (
+        !obj ||
+        typeof obj.fingerprint !== 'string' ||
+        obj.fingerprint === '' ||
+        typeof obj.docId !== 'string' ||
+        obj.docId === '' ||
+        typeof obj.cleanContentSha256 !== 'string' ||
+        obj.cleanContentSha256 === '' ||
+        !Number.isInteger(obj.docRevision)
+      ) {
+        return {
+          ok: false,
+          code: 'invalid_request',
+          reason: PDF_HUB_SENTENCES.invalidWarningConfirmation,
+        };
+      }
+      warningConfirmation = {
+        fingerprint: obj.fingerprint,
+        docRevision: obj.docRevision as number,
+        docId: obj.docId,
+        cleanContentSha256: obj.cleanContentSha256,
+      };
+    }
+
+    return this.enqueueForDoc(trimmedDocId, async (): Promise<ExportPdfResult> => {
+      if (this.closed) {
+        return {
+          ok: false,
+          code: 'pdf_engine_failed',
+          reason: PDF_WORKER_SHUTDOWN_MESSAGE,
+        };
+      }
+
+      const session = this.sessions.get(trimmedDocId);
+      if (!session) {
+        return {
+          ok: false,
+          code: 'document_not_found',
+          reason: `Nie znaleziono dokumentu ${trimmedDocId}`,
+        };
+      }
+      const model = session.projection;
+
+      if (warningConfirmation && warningConfirmation.docId !== trimmedDocId) {
+        return {
+          ok: false,
+          code: 'stale_warning_confirmation',
+          reason: PDF_HUB_SENTENCES.staleDocId,
+        };
+      }
+
+      if (warningConfirmation && warningConfirmation.docRevision !== model.docRevision) {
+        return {
+          ok: false,
+          code: 'stale_warning_confirmation',
+          reason: PDF_HUB_SENTENCES.staleRevision(warningConfirmation.docRevision, model.docRevision),
+        };
+      }
+
+      let outputPath: string;
+      try {
+        outputPath = this.resolveDerivedOutputPath(model.originalPath, '.final.pdf');
+      } catch (err) {
+        return {
+          ok: false,
+          code: 'unsafe_output_path',
+          reason: err instanceof Error ? err.message : 'Odmowa dostępu: katalog docelowy wykracza poza sandbox.',
+        };
+      }
+      const outputFileName = path.basename(outputPath);
+
+      // R-WC1 / G2: refuse exporting PDF from stale memory when X.docx or X.asystent.docx changed on disk.
+      const preExternal = this.detectExternalChange(trimmedDocId, model.originalPath, model.workingPath, 'export');
+      if (preExternal) {
+        this.emit({ type: 'doc:external_change', docId: trimmedDocId, payload: preExternal });
+        return {
+          ok: false,
+          code: 'external_change',
+          outputFileName,
+          reason: preExternal.message,
+        };
+      }
+
+      const preTarget = this.checkDerivedOutputTarget(outputPath);
+      if (preTarget.refusal) {
+        return {
+          ok: false,
+          code: 'unsafe_output_path',
+          outputFileName,
+          reason: preTarget.refusal,
+        };
+      }
+      if (!overwrite && preTarget.exists) {
+        return {
+          ok: false,
+          code: 'output_exists',
+          outputFileName,
+          reason: `Plik „${outputFileName}” już istnieje w katalogu roboczym; nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowy plik PDF.`,
+        };
+      }
+
+      // Produce the exact clean bytes (.final.docx) through every existing clean-export blocker.
+      let prepared: PreparedExport;
+      try {
+        prepared = await this.prepareExport(session, 'clean', lawyerAuthor, cleanOptions);
+      } catch (err) {
+        return {
+          ok: false,
+          code: 'clean_export_blocked',
+          outputFileName,
+          reason: err instanceof Error ? err.message : 'Eksport czysty jest zablokowany.',
+        };
+      }
+
+      const cleanContentSha256 = await hashCleanDocxPackage(prepared.buffer);
+      if (warningConfirmation && warningConfirmation.cleanContentSha256 !== cleanContentSha256) {
+        return {
+          ok: false,
+          code: 'stale_warning_confirmation',
+          outputFileName,
+          reason: PDF_HUB_SENTENCES.staleCleanContent,
+        };
+      }
+
+      // Run folio-core exportDocxToPdf + the three R6c-B/C guards in the lazy worker thread.
+      const pdfTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(prepared.exportDateMinute)
+        ? `${prepared.exportDateMinute}:00Z`
+        : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+      const coreResult = await runPdfExportInWorker(prepared.buffer, {
+        timestamp: pdfTimestamp,
+        ...(warningConfirmation ? { confirmWarningsFingerprint: warningConfirmation.fingerprint } : {}),
+      });
+
+      if (this.closed) {
+        return {
+          ok: false,
+          code: 'pdf_engine_failed',
+          outputFileName,
+          reason: PDF_WORKER_SHUTDOWN_MESSAGE,
+        };
+      }
+
+      if (!coreResult.ok) {
+        const { warningFingerprint, ...restCore } = coreResult;
+        return {
+          ...restCore,
+          outputFileName,
+          ...(warningFingerprint
+            ? {
+                warningConfirmation: {
+                  fingerprint: warningFingerprint,
+                  docRevision: model.docRevision,
+                  docId: trimmedDocId,
+                  cleanContentSha256,
+                },
+              }
+            : {}),
+        };
+      }
+
+      // Re-check external change, lstat (symlink / non-regular) and collision synchronously right before atomic write.
+      const writeExternal = this.detectExternalChange(trimmedDocId, model.originalPath, model.workingPath, 'export');
+      if (writeExternal) {
+        this.emit({ type: 'doc:external_change', docId: trimmedDocId, payload: writeExternal });
+        return {
+          ok: false,
+          code: 'external_change',
+          outputFileName,
+          reason: writeExternal.message,
+        };
+      }
+      const writeTarget = this.checkDerivedOutputTarget(outputPath);
+      if (writeTarget.refusal) {
+        return {
+          ok: false,
+          code: 'unsafe_output_path',
+          outputFileName,
+          reason: writeTarget.refusal,
+        };
+      }
+      if (!overwrite && writeTarget.exists) {
+        return {
+          ok: false,
+          code: 'output_exists',
+          outputFileName,
+          reason: `Plik „${outputFileName}” już istnieje w katalogu roboczym; nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowy plik PDF.`,
+        };
+      }
+
+      writeFileAtomicSync(outputPath, coreResult.bytes);
+
+      const currentOriginalSha = this.sha256File(model.originalPath);
+      const originalIntact = currentOriginalSha === model.originalSha256;
+      const fileSha = crypto.createHash('sha256').update(coreResult.bytes).digest('hex');
+      this.exportSequence += 1;
+      const exportId = `${fileSha.slice(0, 24)}-${this.exportSequence}`;
+      this.latestExports.set(`${trimmedDocId}:pdf`, { exportId, sha256: fileSha, docRevision: model.docRevision });
+
+      const warningsNote = coreResult.warnings.length > 0
+        ? ` (zapisano z potwierdzonymi ostrzeżeniami: ${coreResult.warnings.length})`
+        : '';
+      this.appendLog(trimmedDocId, {
+        tool: 'export_pdf',
+        status: 'applied',
+        summary: `Wyeksportowano ${outputFileName} (PDF wersji czystej, liczba stron: ${coreResult.pageCount}, autor: ${prepared.targetAuthor})${warningsNote}.`,
+      });
+      if (prepared.hiddenText) {
+        this.appendLog(trimmedDocId, {
+          tool: 'export_pdf',
+          status: 'applied',
+          summary: hiddenTextLogSentence(prepared.hiddenText, outputFileName),
+        });
+      }
+      // R6c-B: do not log a duplicate set of accept decisions if the exact same clean state was already logged by .final.docx (or an earlier PDF export at this revision).
+      const cleanDecisionKey =
+        prepared.flaggedChanges.length > 0 || prepared.ordinaryChanges.length > 0
+          ? `${model.docRevision}:${prepared.flaggedChanges.map((c) => c.changeId).sort().join(',')}:${prepared.ordinaryChanges.map((c) => c.changeId).sort().join(',')}`
+          : null;
+      const alreadyLogged = cleanDecisionKey !== null && this.loggedCleanDecisionKey.get(trimmedDocId) === cleanDecisionKey;
+      if (!alreadyLogged) {
+        if (prepared.flaggedChanges.length > 0) {
+          const authors = [...new Set(prepared.flaggedChanges.map((change) => change.author))].join(', ');
+          const decision = this.appendDecision(trimmedDocId, {
+            decidedBy: this.defaultAuthor,
+            action: 'accept',
+            targetAuthor: authors,
+            count: prepared.flaggedChanges.length,
+            changeIds: prepared.flaggedChanges.map((change) => change.changeId),
+            context: 'clean_export',
+          });
+          this.appendLog(trimmedDocId, {
+            tool: 'export_pdf',
+            status: 'applied',
+            summary: `Przyjęto przy eksporcie PDF: ${prepared.flaggedChanges.length} (zmiany oznaczone jako „do sprawdzenia”, autor: ${authors}; plik ${outputFileName}, na potwierdzenie prawnika).`,
+            decision,
+          });
+        }
+        for (const author of [...new Set(prepared.ordinaryChanges.map((change) => change.author))]) {
+          const changeIds = prepared.ordinaryChanges.filter((change) => change.author === author).map((change) => change.changeId);
+          const decision = this.appendDecision(trimmedDocId, {
+            decidedBy: this.defaultAuthor,
+            action: 'accept_all_by_author',
+            targetAuthor: author,
+            count: changeIds.length,
+            changeIds,
+            context: 'clean_export',
+          });
+          this.appendLog(trimmedDocId, {
+            tool: 'export_pdf',
+            status: 'applied',
+            summary: `Przyjęto przy eksporcie PDF: ${changeIds.length} (zmiany bez oznaczenia „do sprawdzenia”, autor: ${author}; plik ${outputFileName}).`,
+            decision,
+          });
+        }
+        if (cleanDecisionKey) {
+          this.loggedCleanDecisionKey.set(trimmedDocId, cleanDecisionKey);
+        }
+      }
+      this.persistSession(session);
+
+      return {
+        ok: true,
+        outputFileName,
+        outputPath,
+        sizeBytes: coreResult.bytes.byteLength,
+        pageCount: coreResult.pageCount,
+        downloadUrl: `/api/documents/${encodeURIComponent(trimmedDocId)}/export/pdf/download?export=${exportId}`,
+        exportId,
+        originalSha256: currentOriginalSha,
+        originalIntact,
+        warnings: coreResult.warnings,
+        unencodable: coreResult.unencodable,
+        unsupported: coreResult.unsupported,
+        overlapPages: coreResult.overlapPages,
+        missingFonts: coreResult.missingFonts,
+      };
+    });
+  }
+
+  /**
+   * EKS-10 / A3 / R6c: the file of an export of THIS document in this mode, found by document and mode (never by a bare file
+   * name, which two cases in different folders may share). Throws a sentence when there is no such file yet.
+   */
+  exportFileFor(docId: string, mode: unknown, exportId?: string): { outputPath: string; fileName: string } {
+    if (mode !== 'clean' && mode !== 'redline' && mode !== 'pdf') {
+      throw new Error(PDF_HUB_SENTENCES.invalidExportMode);
+    }
+    const session = this.sessions.get(docId);
+    if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+    const suffix = mode === 'redline' ? '.klient.docx' : mode === 'pdf' ? '.final.pdf' : '.final.docx';
+    const wanted = this.resolveDerivedOutputPath(session.projection.originalPath, suffix);
+    const fileName = path.basename(wanted);
+    const targetCheck = this.checkDerivedOutputTarget(wanted);
+    if (targetCheck.refusal) throw new Error(targetCheck.refusal);
+    if (!targetCheck.exists) {
+      throw new Error(`Dla dokumentu „${session.projection.fileName}” nie ma jeszcze pliku ${fileName}. Wygeneruj go w oknie eksportu.`);
+    }
+    const outputPath = this.resolveSandboxPath(wanted, false);
+    if (exportId !== undefined) {
+      // R4k: the link serves only the export it names, and only while that export is the newest one of this mode for this revision.
+      const latest = this.latestExports.get(`${docId}:${mode}`);
+      const gone = 'Ten plik eksportu został zastąpiony nowszym albo dokument zmienił się po jego wygenerowaniu; sprawdzono numer eksportu i wersję dokumentu. Wygeneruj plik ponownie w oknie eksportu.';
+      if (!latest || latest.exportId !== exportId || latest.docRevision !== session.projection.docRevision) throw new ExportLinkGoneError(gone);
+      if (this.sha256File(outputPath) !== latest.sha256) throw new ExportLinkGoneError(gone);
+    }
+    return { outputPath, fileName };
+  }
+
+  /**
+   * R6b: compares two original `.docx` files in the workspace via `src/core/compare-versions.ts`
+   * (run inside a lazy worker thread so Docxodus loads on the first compare only and never blocks
+   * the hub's event loop) and saves `<stem of right>.redline.docx` next to the originals.
+   */
+  async compareWorkspaceDocuments(input: CompareWorkspaceOptions): Promise<CompareWorkspaceResult> {
+    if (this.closed) {
+      return {
+        ok: false,
+        code: 'compare_engine_failed',
+        reason: COMPARE_WORKER_SHUTDOWN_MESSAGE,
+      };
+    }
+    if (!this.authorConfigured) {
+      return {
+        ok: false,
+        code: 'invalid_author',
+        reason: 'Brak skonfigurowanego nazwiska prawnika w Hubie. Uruchom Hub z nazwiskiem prawnika (--author).',
+      };
+    }
+
+    const leftRaw = typeof input?.left === 'string' ? input.left.trim() : '';
+    const rightRaw = typeof input?.right === 'string' ? input.right.trim() : '';
+    if (!leftRaw || !rightRaw) {
+      return {
+        ok: false,
+        code: 'invalid_selection',
+        reason: 'Wybierz dwa dokumenty .docx do porównania (Wersję A i Wersję B).',
+      };
+    }
+
+    const validPolicies = new Set<OpenChangesPolicy>(['refuse', 'accept', 'reject', 'preserve']);
+    let openChanges: OpenChangesPolicy | OpenChangesPerSide | undefined;
+    if (input.openChanges !== undefined) {
+      if (typeof input.openChanges === 'string') {
+        if (!validPolicies.has(input.openChanges)) {
+          return {
+            ok: false,
+            code: 'invalid_selection',
+            reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.',
+          };
+        }
+        openChanges = input.openChanges;
+      } else if (typeof input.openChanges === 'object' && input.openChanges !== null && !Array.isArray(input.openChanges)) {
+        const { left: leftPol, right: rightPol } = input.openChanges;
+        if (
+          (leftPol !== undefined && (typeof leftPol !== 'string' || !validPolicies.has(leftPol))) ||
+          (rightPol !== undefined && (typeof rightPol !== 'string' || !validPolicies.has(rightPol)))
+        ) {
+          return {
+            ok: false,
+            code: 'invalid_selection',
+            reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.',
+          };
+        }
+        openChanges = { ...(leftPol ? { left: leftPol } : {}), ...(rightPol ? { right: rightPol } : {}) };
+      } else {
+        return {
+          ok: false,
+          code: 'invalid_selection',
+          reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.',
+        };
+      }
+    }
+
+    const resolveOriginalSide = (
+      rawPath: string,
+      sideLabel: 'Wersja A' | 'Wersja B',
+    ): { ok: true; realPath: string; fileName: string; stat: fs.BigIntStats } | Extract<CompareWorkspaceResult, { ok: false }> => {
+      let realPath: string;
+      try {
+        realPath = this.resolveSandboxPath(rawPath, false);
+        // R6b-B NB2: realpathSync.native resolves canonical case and NFC/NFD normalization on case-insensitive filesystems.
+        realPath = fs.realpathSync.native(realPath);
+      } catch (err) {
+        return {
+          ok: false,
+          code: 'file_not_found',
+          reason: err instanceof Error ? err.message : `Nie znaleziono pliku ${sideLabel}.`,
+        };
+      }
+      const fileName = path.basename(realPath);
+      if (!fileName.toLowerCase().endsWith('.docx')) {
+        return {
+          ok: false,
+          code: 'invalid_selection',
+          reason: `${sideLabel} („${fileName}”) nie jest plikiem .docx. Można porównywać wyłącznie pliki .docx.`,
+        };
+      }
+      const derived = derivedArtifactEnding(fileName);
+      if (derived) {
+        return {
+          ok: false,
+          code: 'derived_file',
+          reason: `${sideLabel} („${fileName}”) kończy się na „${derived.actual}” (${derived.role}). Do porównania wybierz wyłącznie oryginalny plik .docx.`,
+        };
+      }
+      const stat = fs.statSync(realPath, { bigint: true });
+      if (!stat.isFile()) {
+        return {
+          ok: false,
+          code: 'file_not_found',
+          reason: `${sideLabel} („${fileName}”) nie jest zwykłym plikiem w katalogu roboczym.`,
+        };
+      }
+      return { ok: true, realPath, fileName, stat };
+    };
+
+    const leftResolved = resolveOriginalSide(leftRaw, 'Wersja A');
+    if (!leftResolved.ok) return leftResolved;
+    const rightResolved = resolveOriginalSide(rightRaw, 'Wersja B');
+    if (!rightResolved.ok) return rightResolved;
+
+    const sameInode =
+      leftResolved.stat.dev === rightResolved.stat.dev &&
+      leftResolved.stat.ino === rightResolved.stat.ino;
+    if (leftResolved.realPath === rightResolved.realPath || sameInode) {
+      return {
+        ok: false,
+        code: 'same_file',
+        reason: `Wersja A i Wersja B wskazują ten sam plik („${leftResolved.fileName}”). Wybierz dwie różne wersje dokumentu.`,
+      };
+    }
+
+    const overwrite = input.overwrite === true;
+    const outputPath = this.resolveDerivedOutputPath(rightResolved.realPath, '.redline.docx');
+    const outputFileName = path.basename(outputPath);
+    const preTarget = this.checkDerivedOutputTarget(outputPath);
+    if (preTarget.refusal) {
+      return {
+        ok: false,
+        code: 'unsafe_output_path',
+        outputFileName,
+        reason: preTarget.refusal,
+      };
+    }
+
+    if (!overwrite && preTarget.exists) {
+      return {
+        ok: false,
+        code: 'output_exists',
+        outputFileName,
+        reason: `Plik „${outputFileName}” już istnieje w katalogu roboczym; nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowe porównanie.`,
+      };
+    }
+
+    let leftBytes: Uint8Array;
+    let rightBytes: Uint8Array;
+    try {
+      leftBytes = new Uint8Array(fs.readFileSync(leftResolved.realPath));
+    } catch {
+      return {
+        ok: false,
+        code: 'invalid_input',
+        reason: `Nie udało się odczytać pliku Wersji A („${leftResolved.fileName}”).`,
+      };
+    }
+    try {
+      rightBytes = new Uint8Array(fs.readFileSync(rightResolved.realPath));
+    } catch {
+      return {
+        ok: false,
+        code: 'invalid_input',
+        reason: `Nie udało się odczytać pliku Wersji B („${rightResolved.fileName}”).`,
+      };
+    }
+
+    const coreResult = await runCompareInWorker(leftBytes, rightBytes, {
+      author: this.defaultAuthor,
+      openChanges,
+    });
+
+    if (this.closed) {
+      return {
+        ok: false,
+        code: 'compare_engine_failed',
+        reason: COMPARE_WORKER_SHUTDOWN_MESSAGE,
+      };
+    }
+
+    if (!coreResult.ok) {
+      return coreResult;
+    }
+
+    // Re-check lstat (symlink / non-regular) and collision synchronously right before atomic write.
+    const writeTarget = this.checkDerivedOutputTarget(outputPath);
+    if (writeTarget.refusal) {
+      return {
+        ok: false,
+        code: 'unsafe_output_path',
+        outputFileName,
+        reason: writeTarget.refusal,
+      };
+    }
+    if (!overwrite && writeTarget.exists) {
+      return {
+        ok: false,
+        code: 'output_exists',
+        outputFileName,
+        reason: `Plik „${outputFileName}” już istnieje w katalogu roboczym; nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowe porównanie.`,
+      };
+    }
+
+    writeFileAtomicSync(outputPath, coreResult.bytes);
+
+    const fileSha = crypto.createHash('sha256').update(coreResult.bytes).digest('hex');
+    this.compareSequence += 1;
+    const compareId = `${fileSha.slice(0, 24)}-${this.compareSequence}`;
+    while (this.redlineDownloads.size >= 64) {
+      const oldestKey = this.redlineDownloads.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.redlineDownloads.delete(oldestKey);
+    }
+    this.redlineDownloads.set(compareId, { outputPath, fileName: outputFileName, sha256: fileSha });
+    this.latestCompareByPath.set(outputPath, compareId);
+
+    return {
+      ok: true,
+      leftFileName: leftResolved.fileName,
+      rightFileName: rightResolved.fileName,
+      outputFileName,
+      outputPath,
+      sizeBytes: coreResult.bytes.byteLength,
+      downloadUrl: `/api/compare/${encodeURIComponent(compareId)}/download`,
+      compareId,
+      report: coreResult.report,
+    };
+  }
+
+  /**
+   * R6b: resolves a generated `.redline.docx` download by compareId.
+   * Throws ExportLinkGoneError (410) when replaced by a newer compare, or Error (404) when missing.
+   */
+  compareFileFor(compareId: string): { outputPath: string; fileName: string } {
+    const entry = this.redlineDownloads.get(compareId);
+    if (!entry) {
+      throw new Error('Nie znaleziono pliku porównania. Uruchom porównanie ponownie.');
+    }
+    if (!fs.existsSync(entry.outputPath)) {
+      throw new Error(`Plik porównania „${entry.fileName}” nie istnieje już w katalogu roboczym. Uruchom porównanie ponownie.`);
+    }
+    const outputPath = this.resolveSandboxPath(entry.outputPath, false);
+    const gone = 'Ten plik porównania został zastąpiony nowszym; uruchom porównanie ponownie lub użyj nowego linku pobierania.';
+    if (this.latestCompareByPath.get(outputPath) !== compareId || this.sha256File(outputPath) !== entry.sha256) {
+      throw new ExportLinkGoneError(gone);
+    }
+    return { outputPath, fileName: entry.fileName };
+  }
+
+  /** R-WC3 (G2): parses and validates optional openChanges policy (shared by compare-disk). */
+  private parseOpenChangesOption(
+    raw: unknown,
+  ): { ok: true; value: OpenChangesPolicy | OpenChangesPerSide | undefined } | { ok: false; reason: string } {
+    if (raw === undefined) return { ok: true, value: undefined };
+    const validPolicies = new Set<OpenChangesPolicy>(['refuse', 'accept', 'reject', 'preserve']);
+    if (typeof raw === 'string') {
+      if (!validPolicies.has(raw as OpenChangesPolicy)) {
+        return { ok: false, reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.' };
+      }
+      return { ok: true, value: raw as OpenChangesPolicy };
+    }
+    if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+      const obj = raw as { left?: unknown; right?: unknown };
+      if (
+        (obj.left !== undefined && (typeof obj.left !== 'string' || !validPolicies.has(obj.left as OpenChangesPolicy))) ||
+        (obj.right !== undefined && (typeof obj.right !== 'string' || !validPolicies.has(obj.right as OpenChangesPolicy)))
+      ) {
+        return { ok: false, reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.' };
+      }
+      return {
+        ok: true,
+        value: {
+          ...(obj.left ? { left: obj.left as OpenChangesPolicy } : {}),
+          ...(obj.right ? { right: obj.right as OpenChangesPolicy } : {}),
+        },
+      };
+    }
+    return { ok: false, reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.' };
+  }
+
+  /**
+   * R-WC3 (G2): compares the live in-memory LexDocx session (left) against the current file on disk (right:
+   * `X.docx` or `X.asystent.docx`) using the same comparison worker, open-changes guards and `.redline.docx` output
+   * as `compareWorkspaceDocuments`. Never modifies `X.docx` or `X.asystent.docx`.
+   */
+  async compareSessionWithDisk(
+    docId: string,
+    options: {
+      target?: 'oryginał' | 'kopia robocza';
+      openChanges?: OpenChangesPolicy | OpenChangesPerSide;
+      overwrite?: boolean;
+      /** R-WC3 review #1: optional live .docx bytes captured from the editing window (includes unsaved typing). */
+      windowBytes?: Uint8Array;
+    } = {},
+  ): Promise<CompareWorkspaceResult> {
+    if (this.closed) {
+      return { ok: false, code: 'compare_engine_failed', reason: COMPARE_WORKER_SHUTDOWN_MESSAGE };
+    }
+    if (!this.authorConfigured) {
+      return {
+        ok: false,
+        code: 'invalid_author',
+        reason: 'Brak skonfigurowanego nazwiska prawnika w Hubie. Uruchom Hub z nazwiskiem prawnika (--author).',
+      };
+    }
+    const trimmedDocId = typeof docId === 'string' ? docId.trim() : '';
+    if (!trimmedDocId) {
+      return { ok: false, code: 'invalid_selection', reason: 'Wskaż otwarty dokument (docId) do porównania z dyskiem.' };
+    }
+    if (options.target !== undefined && options.target !== 'oryginał' && options.target !== 'kopia robocza') {
+      return {
+        ok: false,
+        code: 'invalid_selection',
+        reason: 'Nieprawidłowy cel porównania z dyskiem. Dozwolone wartości: „oryginał” albo „kopia robocza”.',
+      };
+    }
+    const parsedOpen = this.parseOpenChangesOption(options.openChanges);
+    if (!parsedOpen.ok) {
+      return { ok: false, code: 'invalid_selection', reason: parsedOpen.reason };
+    }
+
+    const captured = await this.enqueueForDoc(trimmedDocId, async () => {
+      const session = this.sessions.get(trimmedDocId);
+      if (!session) return null;
+      const model = session.projection;
+      const detected = this.detectExternalChange(trimmedDocId, model.originalPath, model.workingPath, 'open');
+      const role: 'oryginał' | 'kopia robocza' = options.target ?? detected?.role ?? 'oryginał';
+      const diskPath = role === 'kopia robocza' ? model.workingPath : model.originalPath;
+      let leftBytes: Uint8Array;
+      let usedWindowBytes = false;
+      if (options.windowBytes && options.windowBytes.byteLength > 0) {
+        try {
+          await assertWellFormedDocxXml(Buffer.from(options.windowBytes), session.lastGoodBytes);
+        } catch (err) {
+          return {
+            invalidWindowBytes:
+              err instanceof Error
+                ? `Przekazane bajty okna nie są poprawnym plikiem .docx: ${err.message}`
+                : 'Przekazane bajty okna nie są poprawnym plikiem .docx.',
+          } as const;
+        }
+        leftBytes = new Uint8Array(options.windowBytes.byteLength);
+        leftBytes.set(options.windowBytes);
+        usedWindowBytes = true;
+      } else {
+        leftBytes = new Uint8Array(session.lastGoodBytes.byteLength);
+        leftBytes.set(session.lastGoodBytes);
+      }
+      return {
+        leftBytes,
+        usedWindowBytes,
+        originalPath: model.originalPath,
+        originalFileName: model.fileName,
+        diskPath,
+        diskFileName: path.basename(diskPath),
+        role,
+      };
+    });
+
+    if (!captured) {
+      return { ok: false, code: 'file_not_found', reason: `Nie znaleziono otwartego dokumentu ${trimmedDocId}.` };
+    }
+    if ('invalidWindowBytes' in captured && typeof captured.invalidWindowBytes === 'string') {
+      return { ok: false, code: 'invalid_input', reason: captured.invalidWindowBytes };
+    }
+
+    let diskStat: fs.Stats;
+    try {
+      diskStat = fs.lstatSync(captured.diskPath);
+    } catch {
+      return {
+        ok: false,
+        code: 'file_not_found',
+        reason: `Plik „${captured.diskFileName}” (${captured.role}) nie istnieje już na dysku; nie można go porównać z otwartą sesją.`,
+      };
+    }
+    if (diskStat.isSymbolicLink() || !diskStat.isFile()) {
+      return {
+        ok: false,
+        code: 'unsafe_output_path',
+        reason: `Plik „${captured.diskFileName}” na dysku nie jest zwykłym plikiem (np. jest dowiązaniem symbolicznym); przerwano porównanie.`,
+      };
+    }
+    let safeDiskPath: string;
+    try {
+      safeDiskPath = this.resolveSandboxPath(captured.diskPath, false);
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'unsafe_output_path',
+        reason: err instanceof Error ? err.message : 'Odmowa dostępu: plik na dysku wykracza poza sandbox.',
+      };
+    }
+
+    const overwrite = options.overwrite === true;
+    let outputPath: string;
+    try {
+      outputPath = this.resolveDerivedOutputPath(captured.originalPath, '.redline.docx');
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'unsafe_output_path',
+        reason: err instanceof Error ? err.message : 'Odmowa dostępu: katalog docelowy wykracza poza sandbox.',
+      };
+    }
+    const outputFileName = path.basename(outputPath);
+    const preTarget = this.checkDerivedOutputTarget(outputPath);
+    if (preTarget.refusal) {
+      return { ok: false, code: 'unsafe_output_path', outputFileName, reason: preTarget.refusal };
+    }
+    if (!overwrite && preTarget.exists) {
+      return {
+        ok: false,
+        code: 'output_exists',
+        outputFileName,
+        reason: `Plik „${outputFileName}” już istnieje w katalogu roboczym; nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowe porównanie.`,
+      };
+    }
+
+    let rightBytes: Uint8Array;
+    try {
+      rightBytes = new Uint8Array(fs.readFileSync(safeDiskPath));
+    } catch {
+      return {
+        ok: false,
+        code: 'invalid_input',
+        reason: `Nie udało się odczytać pliku „${captured.diskFileName}” z dysku.`,
+      };
+    }
+
+    const coreResult = await runCompareInWorker(captured.leftBytes, rightBytes, {
+      author: this.defaultAuthor,
+      openChanges: parsedOpen.value,
+    });
+
+    if (this.closed) {
+      return { ok: false, code: 'compare_engine_failed', reason: COMPARE_WORKER_SHUTDOWN_MESSAGE };
+    }
+    if (!coreResult.ok) {
+      return coreResult;
+    }
+
+    const writeTarget = this.checkDerivedOutputTarget(outputPath);
+    if (writeTarget.refusal) {
+      return { ok: false, code: 'unsafe_output_path', outputFileName, reason: writeTarget.refusal };
+    }
+    if (!overwrite && writeTarget.exists) {
+      return {
+        ok: false,
+        code: 'output_exists',
+        outputFileName,
+        reason: `Plik „${outputFileName}” już istnieje w katalogu roboczym; nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowe porównanie.`,
+      };
+    }
+
+    writeFileAtomicSync(outputPath, coreResult.bytes);
+
+    const fileSha = crypto.createHash('sha256').update(coreResult.bytes).digest('hex');
+    this.compareSequence += 1;
+    const compareId = `${fileSha.slice(0, 24)}-${this.compareSequence}`;
+    while (this.redlineDownloads.size >= 64) {
+      const oldestKey = this.redlineDownloads.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.redlineDownloads.delete(oldestKey);
+    }
+    this.redlineDownloads.set(compareId, { outputPath, fileName: outputFileName, sha256: fileSha });
+    this.latestCompareByPath.set(outputPath, compareId);
+
+    this.appendLog(trimmedDocId, {
+      tool: 'compare_disk',
+      status: 'applied',
+      summary: `Porównano otwartą sesję z wersją na dysku („${captured.diskFileName}”, ${captured.role}) → zapisano ${outputFileName}.`,
+    });
+
+    return {
+      ok: true,
+      leftFileName: `${captured.originalFileName} (sesja w LexDocx)`,
+      rightFileName: `${captured.diskFileName} (wersja na dysku)`,
+      outputFileName,
+      outputPath,
+      sizeBytes: coreResult.bytes.byteLength,
+      downloadUrl: `/api/compare/${encodeURIComponent(compareId)}/download`,
+      compareId,
+      report: coreResult.report,
+    };
+  }
+
+  /**
+   * R-WC3 (G1 / G2): saves the live session (or live window bytes when provided) as a new standalone `.docx` copy
+   * (`<stem>.kopia-YYYYMMDD-HHMMSS.docx`, local wall-clock time) using exclusive atomic creation (`linkSync` with
+   * `COPYFILE_EXCL` fallback on filesystems without hard links). Never touches `X.docx`, `X.asystent.docx`, or any existing file.
+   */
+  async saveSessionAsCopy(docId: string, options: { windowBytes?: Uint8Array } = {}): Promise<SaveCopyResult> {
+    if (this.closed) {
+      throw new Error('Hub został zamknięty; nie zapisano kopii sesji.');
+    }
+    const trimmedDocId = typeof docId === 'string' ? docId.trim() : '';
+    if (!trimmedDocId) throw new DocumentNotFoundError(trimmedDocId);
+    return this.enqueueForDoc(trimmedDocId, async () => {
+      if (this.closed) {
+        throw new Error('Hub został zamknięty; nie zapisano kopii sesji.');
+      }
+      const session = this.sessions.get(trimmedDocId);
+      if (!session) throw new DocumentNotFoundError(trimmedDocId);
+      const model = session.projection;
+      const realDir = fs.realpathSync(path.dirname(model.originalPath));
+      if (realDir !== this.realWorkspaceDir && !realDir.startsWith(this.realWorkspaceDir + path.sep)) {
+        throw new Error('Odmowa dostępu: katalog docelowy wykracza poza sandbox.');
+      }
+
+      let bytes: Uint8Array = session.lastGoodBytes;
+      if (options.windowBytes && options.windowBytes.byteLength > 0) {
+        try {
+          await assertWellFormedDocxXml(Buffer.from(options.windowBytes), session.lastGoodBytes);
+        } catch (err) {
+          throw new Error(
+            `Przekazane bajty okna nie są poprawnym plikiem .docx: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        bytes = options.windowBytes;
+      }
+
+      const ext = path.extname(model.originalPath);
+      const stem = path.basename(model.originalPath, ext);
+      const now = new Date();
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+      const tmpPath = path.join(realDir, `.${stem}.kopia.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`);
+
+      const fd = fs.openSync(tmpPath, 'wx', 0o600);
+      try {
+        fs.writeSync(fd, bytes, 0, bytes.byteLength, 0);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+
+      let targetPath = '';
+      try {
+        for (let attempt = 1; attempt <= 100; attempt += 1) {
+          const suffix = attempt === 1 ? '' : `-${attempt}`;
+          const candidate = path.join(realDir, `${stem}.kopia-${stamp}${suffix}.docx`);
+          try {
+            fs.linkSync(tmpPath, candidate);
+            targetPath = candidate;
+            break;
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === 'EEXIST') continue;
+            if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EXDEV' || code === 'ENOSYS') {
+              try {
+                fs.copyFileSync(tmpPath, candidate, fs.constants.COPYFILE_EXCL);
+                targetPath = candidate;
+                break;
+              } catch (copyErr) {
+                if ((copyErr as NodeJS.ErrnoException)?.code === 'EEXIST') continue;
+                try {
+                  fs.unlinkSync(candidate);
+                } catch {
+                  // ignore cleanup failure on partial copy
+                }
+                throw copyErr;
+              }
+            }
+            throw err;
+          }
+        }
+      } finally {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+
+      if (!targetPath) {
+        throw new Error('Nie udało się wyznaczyć wolnej nazwy pliku kopii w katalogu roboczym.');
+      }
+
+      const fileName = path.basename(targetPath);
+      const relativePath = path.relative(this.realWorkspaceDir, targetPath).split(path.sep).join('/');
+      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+
+      this.appendLog(trimmedDocId, {
+        tool: 'save_as_copy',
+        status: 'applied',
+        summary: `Zapisano kopię sesji jako „${fileName}” bez nadpisywania pliku na dysku.`,
+      });
+
+      return {
+        ok: true,
+        fileName,
+        relativePath,
+        outputPath: targetPath,
+        sizeBytes: bytes.byteLength,
+        sha256,
+      };
+    });
+  }
+
+  /**
+   * Executes any of the 8 PRD §4.2 MCP tools through the serialized FIFO queue.
+   */
+  async executeMcpTool(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    if (
+      ['propose_edit', 'propose_insert_paragraph', 'propose_comment'].includes(toolName) &&
+      Object.prototype.hasOwnProperty.call(args, 'author')
+    ) {
+      return { status: 'rejected', reason: 'nie zastosowano: narzędzie MCP otrzymało pole author.' };
+    }
+    // R3n D3a: a window holds the lawyer's typing from the flush until the operation is loaded; editor:release (after
+    // the operation's doc:revision, or with none when it was refused) tells it the operation ended.
+    const releaseDocId = agentTargetAnchors(toolName, args) ? String(args.docId || this.activeDocId || '') : '';
+    // R3o S1: the release names the flush of this operation, so it ends only this operation's hold in the window.
+    const flush: EditorFlushGuard = {};
+    try {
+      const editing = await this.flushEditorBeforeAgent(toolName, args, flush);
+      if (editing) return editing;
+      // R3p B3a: the caret and unsaved-paragraph check runs inside the document queue, against the current bytes.
+      const result = await this.executeTool(toolName, args, 'Asystent', flush);
+      if (result && typeof result === 'object' && 'verifications' in result && Array.isArray(result.verifications)) {
+        return { ...result, verificationDisplay: result.verifications.map(formatVerificationDisplay) };
+      }
+      return result;
+    } finally {
+      if (releaseDocId) this.emit({ type: 'editor:release', docId: releaseDocId, payload: flush.flushId ? { flushId: flush.flushId } : {} });
+    }
+  }
+
+  async applyLawyerProposal(
+    toolName: 'propose_insert_paragraph' | 'propose_comment',
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    return this.executeTool(toolName, args, this.defaultAuthor);
+  }
+
+  private async executeTool(toolName: string, args: Record<string, unknown>, author: string, guard: EditorFlushGuard = {}): Promise<unknown> {
+    if (toolName === 'open_document') {
+      const filePath = String(args.filePath || '');
+      // A20 / PROP-11: the agent never chooses `draft`. The document opens in review, or in the mode the lawyer
+      // chose earlier (kept in the case file or in memory).
+      const opened = await this.openDocument(filePath, 'review');
+      const modeNotice = args.mode === 'draft' && opened.mode !== 'draft'
+        ? `Nie zmieniono trybu: tryb „draft” (bez śledzenia zmian) włącza wyłącznie prawnik w oknie LexDocx; dokument jest w trybie „${opened.mode}”.`
+        : undefined;
+      this.appendLog(opened.docId, {
+        tool: 'open_document',
+        status: 'applied',
+        summary: opened.externalChange
+          ? `Otwarto ${opened.fileName} z ostrzeżeniem o zewnętrznej zmianie pliku „${opened.externalChange.fileName}” (tryb: ${opened.mode}, rev.${opened.docRevision})`
+          : `Otwarto ${opened.fileName} (tryb: ${opened.mode}, rev.${opened.docRevision})`,
+      });
+      return {
+        docId: opened.docId,
+        fileName: opened.fileName,
+        docRevision: opened.docRevision,
+        mode: opened.mode,
+        restoredFromCheckpoint: opened.restoredFromCheckpoint,
+        ...(modeNotice ? { modeNotice } : {}),
+        // R4g D10 (additive): the sentence the export refuses with, when the package has unusual namespace prefixes.
+        ...(opened.snapshot.namespaceWarning ? { namespaceWarning: opened.snapshot.namespaceWarning } : {}),
+        // R-WC2 (additive): reported when X.asystent.docx on disk differed from sidecar workingSha256 at open.
+        ...(opened.snapshot.externalWorkingCopyWarning
+          ? {
+              externalWorkingCopyWarning: opened.snapshot.externalWorkingCopyWarning.message,
+              externalWorkingCopyDetails: opened.snapshot.externalWorkingCopyWarning,
+            }
+          : {}),
+        // R-WC1 (additive): reported when X.docx or X.asystent.docx changed on disk since the session was loaded.
+        ...(opened.externalChange
+          ? { externalChange: opened.externalChange.message, externalChangeFile: opened.externalChange.fileName }
+          : {}),
+        // R-WC5 (G4, additive): suspected default/variant author aliases and confirmed own aliases for this document.
+        ...(opened.snapshot.authorAliasWarnings?.length ? { authorAliasWarnings: opened.snapshot.authorAliasWarnings } : {}),
+        ...(opened.snapshot.confirmedAuthorAliases?.length ? { confirmedAuthorAliases: opened.snapshot.confirmedAuthorAliases } : {}),
+        anchorCount: opened.snapshot.anchors.length,
+        trackedChangesCount: opened.snapshot.trackedChanges.length,
+        commentsCount: opened.snapshot.comments.length,
+      };
+    }
+
+    const docId = String(args.docId || this.activeDocId || '');
+    const session = this.sessions.get(docId);
+    if (!session) {
+      return {
+        status: 'rejected',
+        reason: `nie zastosowano: brak otwartego dokumentu o docId="${docId}". Najpierw wywołaj open_document.`,
+      };
+    }
+
+    const model = session.projection;
+
+    if (toolName === 'inspect_document') {
+      const snapshot = await this.snapshotOf(session, 'full');
+      const sectionFilter =
+        typeof args.sectionFilter === 'string' && args.sectionFilter.trim()
+          ? args.sectionFilter.trim().toLowerCase()
+          : null;
+      const includeTables = args.includeTables !== false;
+
+      const filteredAnchors = snapshot.anchors.filter((a) => {
+        if (!includeTables && a.kind === 'table_cell') return false;
+        if (sectionFilter) {
+          return (
+            a.visibleText.toLowerCase().includes(sectionFilter) ||
+            a.locationLabel.toLowerCase().includes(sectionFilter) ||
+            a.anchorId.toLowerCase().includes(sectionFilter)
+          );
+        }
+        return true;
+      });
+
+      return {
+        docId: snapshot.docId,
+        fileName: snapshot.fileName,
+        docRevision: snapshot.docRevision,
+        mode: snapshot.mode,
+        anchors: filteredAnchors,
+        // The browser reads this on start and on refresh; without it the export buttons
+        // would be enabled for a file that the export is bound to refuse.
+        clientExportBlockers: snapshot.clientExportBlockers ?? [],
+        cleanExportBlockers: snapshot.cleanExportBlockers ?? snapshot.clientExportBlockers ?? [],
+        // R4 (additive): the comments of the assistant the redline export would send, and its blockers when they stay in.
+        assistantComments: snapshot.assistantComments ?? 0,
+        ...(snapshot.clientExportBlockersWithComments ? { clientExportBlockersWithComments: snapshot.clientExportBlockersWithComments } : {}),
+        // R4g B4 (additive): the hidden text of the package, when there is any.
+        ...(snapshot.hiddenText ? { hiddenText: snapshot.hiddenText } : {}),
+        // R-PDF-F (additive): fonts used in the document that are outside the 8 bundled @stll/folio-fonts families (for PDF warnings).
+        ...(snapshot.missingFonts && snapshot.missingFonts.length > 0 ? { missingFonts: snapshot.missingFonts } : {}),
+        // R4i (additive): marks "internal" whose comment is not in the file.
+        ...(snapshot.lostInternalMarks ? { lostInternalMarks: snapshot.lostInternalMarks } : {}),
+        // R-WC2 (additive): warning when X.asystent.docx on disk differed from sidecar workingSha256 on load/reload.
+        ...(snapshot.externalWorkingCopyWarning ? { externalWorkingCopyWarning: snapshot.externalWorkingCopyWarning } : {}),
+        // R-WC5 (G4, additive): suspected default/variant author aliases and confirmed own aliases for this document.
+        ...(snapshot.authorAliasWarnings?.length ? { authorAliasWarnings: snapshot.authorAliasWarnings } : {}),
+        ...(snapshot.confirmedAuthorAliases?.length ? { confirmedAuthorAliases: snapshot.confirmedAuthorAliases } : {}),
+        // R4h C (additive): the paragraphs of headers, footers, footnotes and endnotes, with their part. Read-only.
+        ...(await this.storyAnchorsOf(session).then((list) => list.length > 0 ? { storyAnchors: list } : {})),
+        trackedChanges: snapshot.trackedChanges.map((change) => ({
+          ...change, verificationDisplay: change.verifications.map(formatVerificationDisplay),
+        })),
+        comments: snapshot.comments.map((comment) => ({
+          ...comment,
+          verificationDisplay: comment.verifications?.map(formatVerificationDisplay),
+          replies: comment.replies.map((reply) => ({
+            ...reply, verificationDisplay: reply.verifications?.map(formatVerificationDisplay),
+          })),
+        })),
+      };
+    }
+
+    return this.enqueueForDoc(docId, async () => {
+      // PROP-08 / A16: an optional expectedDocRevision pins the version the proposal was written against.
+      const proposal = ['propose_edit', 'propose_insert_paragraph', 'propose_comment'].includes(toolName);
+      if (proposal && args.expectedDocRevision !== undefined && typeof args.expectedDocRevision !== 'number') {
+        const kind = args.expectedDocRevision === null ? 'null' : typeof args.expectedDocRevision;
+        const reason = `nie zastosowano: expectedDocRevision musi być liczbą, a otrzymano wartość typu ${kind} (sprawdzono typ wartości); odczytaj dokument ponownie (inspect_document).`;
+        this.appendLog(docId, { tool: toolName, status: 'rejected', summary: `Odrzucono ${toolName}: expectedDocRevision nie jest liczbą.`, reason });
+        return { status: 'rejected', reason };
+      }
+      if (
+        ['propose_edit', 'propose_insert_paragraph', 'propose_comment'].includes(toolName) &&
+        typeof args.expectedDocRevision === 'number' &&
+        args.expectedDocRevision !== model.docRevision
+      ) {
+        const reason = `nie zastosowano: propozycja dotyczy wersji ${args.expectedDocRevision} dokumentu, a dokument ma wersję ${model.docRevision} (sprawdzono wyłącznie numer wersji docRevision); odczytaj dokument ponownie (inspect_document).`;
+        this.appendLog(docId, { tool: toolName, status: 'rejected', summary: `Odrzucono ${toolName}: nieaktualna wersja dokumentu.`, reason });
+        return { status: 'rejected', reason };
+      }
+
+      // R4h C: an anchor in a header, a footer or a note is read through inspect_document; a proposal on it is refused with the part named.
+      if (proposal) {
+        const stories = await this.storyAnchorsOf(session);
+        const refusal = stories.length > 0 ? storyAnchorRefusal(stories, String(args.anchorId || ''), toolName as 'propose_edit', this.engine) : null;
+        if (refusal) {
+          this.appendLog(docId, { tool: toolName, status: 'rejected', anchorId: String(args.anchorId), summary: `Odrzucono ${toolName} w ${String(args.anchorId)}: kotwica w nagłówku, stopce lub przypisie.`, reason: refusal });
+          return { status: 'rejected', reason: refusal };
+        }
+      }
+
+      // R3p B3a: the caret and unsaved-paragraph check is made here, when the operation is applied (the queue ran the
+      // operations before it), against the paragraphs the arguments resolve to in the current bytes.
+      if (guard.ack) {
+        const editing = await this.editingRefusal(docId, toolName, args, guard.ack);
+        if (editing) return editing;
+      }
+
+      if (toolName === 'propose_edit') {
+        const input: ProposeEditInput = {
+          docId,
+          anchorId: String(args.anchorId || ''),
+          oldText: typeof args.oldText === 'string' ? args.oldText : '',
+          newText: typeof args.newText === 'string' ? args.newText : '',
+          occurrence: typeof args.occurrence === 'number' ? args.occurrence : undefined,
+          prefix: typeof args.prefix === 'string' ? args.prefix : undefined,
+          suffix: typeof args.suffix === 'string' ? args.suffix : undefined,
+          reason: String(args.reason || ''),
+          legalBasis: Array.isArray(args.legalBasis)
+            ? args.legalBasis.map(String)
+            : undefined,
+          verifications: Array.isArray(args.verifications)
+            ? (args.verifications as CitationVerification[])
+            : undefined,
+          author,
+        };
+
+        const validation = validateProposeEdit(model, input);
+        if (!validation.ok) {
+          this.appendLog(docId, {
+            tool: 'propose_edit',
+            status: 'rejected',
+            anchorId: input.anchorId,
+            summary: `Odrzucono edycję w ${input.anchorId || '(brak kotwicy)'}`,
+            reason: validation.reason,
+          });
+          return { status: 'rejected', reason: validation.reason };
+        }
+
+        const result = await this.guarded(session, () => session.proposeEdit(validation.command));
+        if (result.status === 'applied') {
+          // R2e: an edit folio writes untracked (draft mode) leaves no markup to discount, so the foreign comment
+          // guard gets its own place and length change; a marker may shift by exactly that. A tracked edit (folio in
+          // review mode, the old engine in both modes) is discounted by its markup as before.
+          const { anchorId, matchStart, matchEnd, newText } = validation.command;
+          const untracked = this.engine === 'folio' && session.projection.mode === 'draft';
+          const blocked = await this.commitSession(session, [], untracked
+            ? editOf(anchorId, matchStart, matchEnd, newText)
+            : undefined);
+          if (blocked) return { status: 'rejected', reason: blocked };
+          this.appendLog(docId, {
+            tool: 'propose_edit',
+            status: 'applied',
+            anchorId: validation.command.anchorId,
+            summary: `Zaproponowano zmianę w ${validation.command.anchorId}`,
+            reason: validation.command.reason,
+            legalBasis: validation.command.legalBasis,
+            needsVerification: validation.command.needsVerification,
+            detectedCitations: validation.command.detectedCitations,
+            verifications: validation.command.verifications,
+          });
+          const snapshot = await this.snapshotOf(session);
+          const audit = runLegalAudit(model);
+          this.audits.set(docId, audit);
+          this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        }
+        return result;
+      }
+
+      if (toolName === 'propose_insert_paragraph') {
+        const input: ProposeInsertParagraphInput = {
+          docId,
+          afterAnchorId: String(args.afterAnchorId || ''),
+          text: typeof args.text === 'string' ? args.text : '',
+          style: args.style as ProposeInsertParagraphInput['style'],
+          reason: String(args.reason || ''),
+          legalBasis: Array.isArray(args.legalBasis)
+            ? args.legalBasis.map(String)
+            : undefined,
+          verifications: Array.isArray(args.verifications)
+            ? (args.verifications as CitationVerification[])
+            : undefined,
+          author,
+        };
+
+        const validation = validateInsertParagraph(model, input);
+        if (!validation.ok) {
+          this.appendLog(docId, {
+            tool: 'propose_insert_paragraph',
+            status: 'rejected',
+            anchorId: input.afterAnchorId,
+            summary: `Odrzucono nowy akapit po ${input.afterAnchorId}`,
+            reason: validation.reason,
+          });
+          return { status: 'rejected', reason: validation.reason };
+        }
+
+        const result = await this.guarded(session, () => session.proposeInsertParagraph(validation.command));
+        if (result.status === 'applied') {
+          // R5b-E (E2): folio writes the new paragraph untracked in draft mode; the foreign comment guard is told which
+          // paragraph is new, so its mark is not read as a paragraph added elsewhere.
+          const untracked = this.engine === 'folio' && session.projection.mode === 'draft' && result.anchorId;
+          const blocked = await this.commitSession(session, [], untracked
+            ? { anchorId: result.anchorId!, start: 0, end: 0, delta: 0, newParagraph: true }
+            : undefined);
+          if (blocked) return { status: 'rejected', reason: blocked };
+          this.appendLog(docId, {
+            tool: 'propose_insert_paragraph',
+            status: 'applied',
+            anchorId: result.anchorId,
+            summary: `Wstawiono nową klauzulę (${result.anchorId}) po ${validation.command.afterAnchorId}`,
+            reason: validation.command.reason,
+            legalBasis: validation.command.legalBasis,
+            needsVerification: validation.command.needsVerification,
+            detectedCitations: validation.command.detectedCitations,
+            verifications: validation.command.verifications,
+          });
+          const snapshot = await this.snapshotOf(session);
+          const audit = runLegalAudit(model);
+          this.audits.set(docId, audit);
+          this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        }
+        return result;
+      }
+
+      if (toolName === 'propose_comment') {
+        const input: ProposeCommentInput = {
+          docId,
+          anchorId: String(args.anchorId || ''),
+          quote: typeof args.quote === 'string' ? args.quote : '',
+          body: typeof args.body === 'string' ? args.body : '',
+          replyToCommentId:
+            typeof args.replyToCommentId === 'string' ? args.replyToCommentId : undefined,
+          category: args.category as ProposeCommentInput['category'],
+          legalBasis: Array.isArray(args.legalBasis)
+            ? args.legalBasis.map(String)
+            : undefined,
+          verifications: Array.isArray(args.verifications)
+            ? (args.verifications as CitationVerification[])
+            : undefined,
+          author,
+        };
+
+        const validation = validateProposeComment(model, input);
+        if (!validation.ok) {
+          this.appendLog(docId, {
+            tool: 'propose_comment',
+            status: 'rejected',
+            anchorId: input.anchorId,
+            summary: `Odrzucono komentarz w ${input.anchorId}`,
+            reason: validation.reason,
+          });
+          return { status: 'rejected', reason: validation.reason };
+        }
+
+        const result = await this.guarded(session, () => session.proposeComment(validation.command));
+        if (result.status === 'applied') {
+          const blocked = await this.commitSession(session, []);
+          if (blocked) return { status: 'rejected', reason: blocked };
+          this.appendLog(docId, {
+            tool: 'propose_comment',
+            status: 'applied',
+            anchorId: validation.command.anchorId,
+            summary: validation.command.replyToCommentId
+              ? `Dodano odpowiedź w wątku ${validation.command.replyToCommentId}`
+              : `Dodano komentarz (${validation.command.category}) w ${validation.command.anchorId}`,
+            legalBasis: validation.command.legalBasis,
+            needsVerification: validation.command.needsVerification,
+            detectedCitations: validation.command.detectedCitations,
+            verifications: validation.command.verifications,
+          });
+          const snapshot = await this.snapshotOf(session);
+          const audit = runLegalAudit(model);
+          this.audits.set(docId, audit);
+          this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        }
+        return result;
+      }
+
+      if (toolName === 'run_legal_audit') {
+        const checks = Array.isArray(args.checks)
+          ? (args.checks.filter((c) =>
+              ['definitions', 'cross_refs', 'citations', 'pre_send'].includes(String(c))
+            ) as AuditCheckType[])
+          : (['definitions', 'cross_refs', 'citations', 'pre_send'] as AuditCheckType[]);
+        const includeOrphanSpaces = args.includeOrphanSpaces === true;
+
+        const audit = runLegalAudit(
+          model,
+          checks.length > 0 ? checks : undefined,
+          includeOrphanSpaces ? { includeOrphanSpaces: true } : undefined
+        );
+        this.audits.set(docId, audit);
+        this.appendLog(docId, {
+          tool: 'run_legal_audit',
+          status: 'applied',
+          summary: `Audyt prawniczy: wykryto ${audit.summary.total} uwag (definicje: ${audit.summary.definitions}, odesłania: ${audit.summary.crossRefs}, cytowania: ${audit.summary.citations}, przed wysłaniem: ${audit.summary.preSend ?? 0}).`,
+        });
+        this.emit({ type: 'audit:report', docId, payload: audit });
+        return audit;
+      }
+
+      if (toolName === 'apply_typography') {
+        const scope: TypographyScope =
+          args.scope === 'full_clean_no_track_changes'
+            ? 'full_clean_no_track_changes'
+            : 'new_changes_only';
+        if (scope === 'full_clean_no_track_changes' && model.mode !== 'draft') {
+          // Checked: only the scope and the document's mode, which only the lawyer switches (A20 / PROP-11).
+          const reason = `nie zastosowano: typografia całego dokumentu bez śledzenia zmian (full_clean_no_track_changes) wymaga trybu „draft”, który włącza wyłącznie prawnik w oknie LexDocx; dokument jest w trybie „${model.mode}”.`;
+          this.appendLog(docId, { tool: 'apply_typography', status: 'rejected', summary: 'Nie zastosowano typografii.', reason });
+          return { status: 'rejected', reason, updatedSegments: 0, docRevision: model.docRevision };
+        }
+        const res = await this.guarded(session, () => session.applyTypography(scope));
+        if (res.status === 'rejected') {
+          this.appendLog(docId, {
+            tool: 'apply_typography',
+            status: 'rejected',
+            summary: 'Nie zastosowano typografii.',
+            reason: res.reason,
+          });
+          return res;
+        }
+        // R5b-F (F3): without tracking (draft mode) the typography replaces plain characters one for one; the guard
+        // allows that and nothing else (every marker keeps its place among the characters).
+        const untracked = scope === 'full_clean_no_track_changes' && model.mode === 'draft';
+        const blocked = await this.commitSession(session, [], untracked ? TYPOGRAPHY_SUBSTITUTIONS : undefined);
+        if (blocked) {
+          return { status: 'rejected', reason: blocked, updatedSegments: 0, docRevision: model.docRevision };
+        }
+
+        this.appendLog(docId, {
+          tool: 'apply_typography',
+          status: 'applied',
+          summary: `Zastosowano polską typografię (${scope}, zaktualizowano segmentów: ${res.updatedSegments}).`,
+        });
+        const snapshot = await this.snapshotOf(session);
+        const audit = runLegalAudit(model);
+        this.audits.set(docId, audit);
+        this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        return res;
+      }
+
+      if (toolName === 'save_working_copy') {
+        let saved: Awaited<ReturnType<LexDocxHubService['saveWorkingCopy']>>;
+        try {
+          saved = await this.saveWorkingCopy(docId);
+        } catch (error) {
+          if (error instanceof ForeignInvariantError) return { status: 'rejected', reason: error.message };
+          throw error;
+        }
+        this.appendLog(docId, {
+          tool: 'save_working_copy',
+          status: 'applied',
+          summary: `Zapisano zweryfikowaną kopię roboczą ${saved.workingFileName} (rev.${saved.docRevision}).`,
+        });
+        const snapshot = await this.snapshotOf(session);
+        const audit = runLegalAudit(model);
+        this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        return saved;
+      }
+
+      return {
+        status: 'rejected',
+        reason: `nie zastosowano: nieznane narzędzie MCP "${toolName}"`,
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // R3: protocol of the editing window (GET working-copy, POST editor-save, editor:flush, doc:revision, A4).
+  // ---------------------------------------------------------------------------------------------------------------
+
+  private recordFileStamps(
+    docId: string,
+    originalPath: string,
+    workingPath: string,
+    precomputed?: { original: FileStamp | null; working: FileStamp | null },
+  ): void {
+    this.fileStamps.set(
+      docId,
+      precomputed ?? { original: stampFile(originalPath), working: stampFile(workingPath) },
+    );
+    this.lastEmittedExternalKey.delete(docId);
+    this.ensureWatching(docId, originalPath);
+  }
+
+  /** R-WC3 review #2: refreshes only the working-copy stamp after writeVerifiedCopy so any concurrent X.docx edit stays detectable. */
+  private recordWorkingStamp(docId: string, originalPath: string, workingPath: string): void {
+    const existing = this.fileStamps.get(docId);
+    this.fileStamps.set(docId, {
+      original: existing ? existing.original : stampFile(originalPath),
+      working: stampFile(workingPath),
+    });
+    this.lastEmittedExternalKey.delete(docId);
+    this.ensureWatching(docId, originalPath);
+  }
+
+  /** R-WC3 (G2): arms a lightweight, ref-counted directory fs.watch for an open document (unref'd so tests never hang). */
+  private ensureWatching(docId: string, originalPath: string): void {
+    if (!this.enableDiskWatch || this.closed) return;
+    const dir = path.dirname(originalPath);
+    const existing = this.dirWatchers.get(dir);
+    if (existing) {
+      existing.docIds.add(docId);
+      return;
+    }
+    try {
+      const docIds = new Set<string>([docId]);
+      const watcher = fs.watch(dir, () => {
+        if (this.closed) return;
+        for (const watchedDocId of docIds) {
+          this.scheduleWatchCheck(watchedDocId);
+        }
+      });
+      watcher.unref();
+      watcher.on('error', () => {
+        try {
+          watcher.close();
+        } catch {
+          // ignore
+        }
+        if (this.dirWatchers.get(dir)?.watcher === watcher) {
+          this.dirWatchers.delete(dir);
+        }
+      });
+      this.dirWatchers.set(dir, { watcher, docIds });
+    } catch {
+      // Platform or EMFILE fallback: active checks on open/active/save/export still protect all data.
+    }
+  }
+
+  private scheduleWatchCheck(docId: string): void {
+    if (this.closed) return;
+    const prev = this.watchTimers.get(docId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.watchTimers.delete(docId);
+      this.runWatchCheck(docId);
+    }, this.watchDebounceMs);
+    timer.unref();
+    this.watchTimers.set(docId, timer);
+  }
+
+  private runWatchCheck(docId: string): void {
+    if (this.closed) return;
+    const session = this.sessions.get(docId);
+    if (!session) return;
+    const model = session.projection;
+    const changed = this.detectExternalChange(docId, model.originalPath, model.workingPath, 'watch');
+    if (!changed) {
+      this.lastEmittedExternalKey.delete(docId);
+      return;
+    }
+    const dedupKey = `${changed.role}:${changed.change}:${changed.diskSha256 ?? 'removed'}`;
+    if (this.lastEmittedExternalKey.get(docId) === dedupKey) return;
+    this.lastEmittedExternalKey.set(docId, dedupKey);
+    this.emit({ type: 'doc:external_change', docId, payload: changed });
+  }
+
+  /** R-WC3 (G2): on-demand check used when a browser refreshes or reconnects (`GET /api/documents/active`). */
+  checkExternalChange(docId: string, operation: ExternalChangeOperation = 'open'): ExternalChangeNotice | null {
+    const session = this.sessions.get(docId);
+    if (!session) return null;
+    const model = session.projection;
+    return this.detectExternalChange(docId, model.originalPath, model.workingPath, operation);
+  }
+
+  /** R-WC1 / R-WC3: inspects recorded disk stamps for original and working copy and returns structured notice with diskSha256 when either moved. */
+  private detectExternalChange(
+    docId: string,
+    originalPath: string,
+    workingPath: string,
+    operation: ExternalChangeOperation = 'save',
+  ): ExternalChangeNotice | null {
+    const recorded = this.fileStamps.get(docId);
+    if (!recorded) return null;
+    const original = inspectExternalChange(originalPath, recorded.original);
+    if (original) {
+      return {
+        fileName: path.basename(originalPath),
+        role: 'oryginał',
+        change: original.change,
+        diskSha256: original.diskSha256,
+        detectedAt: new Date().toISOString(),
+        message: externalChangeMessage(originalPath, 'oryginał', original.change, operation),
+      };
+    }
+    const working = inspectExternalChange(workingPath, recorded.working);
+    if (working) {
+      return {
+        fileName: path.basename(workingPath),
+        role: 'kopia robocza',
+        change: working.change,
+        diskSha256: working.diskSha256,
+        detectedAt: new Date().toISOString(),
+        message: externalChangeMessage(workingPath, 'kopia robocza', working.change, operation),
+      };
+    }
+    return null;
+  }
+
+  /** A4 / R-WC1: refuses a write, export or reset when the original or the working copy changed on disk since the hub last read or wrote it. */
+  private assertNoExternalChange(
+    docId: string,
+    originalPath: string,
+    workingPath: string,
+    operation: ExternalChangeOperation = 'save',
+  ): void {
+    const changed = this.detectExternalChange(docId, originalPath, workingPath, operation);
+    if (!changed) return;
+    this.emit({ type: 'doc:external_change', docId, payload: changed });
+    throw new ExternalChangeError(changed);
+  }
+
+  /**
+   * R-WC4 / G1 / G5: allows frictionless re-export of a file written by this hub session when nobody changed it;
+   * refuses with ExportOutputExistsError (`code: 'output_exists'`) when the target already exists and was changed
+   * externally or existed before this hub exported it, unless `overwrite: true` is passed.
+   */
+  private assertDerivedOutputOverwrite(outputPath: string, exists: boolean, overwrite: boolean): void {
+    if (!exists || overwrite) return;
+    const outputFileName = path.basename(outputPath);
+    const recorded = this.exportStamps.get(outputPath);
+    if (recorded) {
+      const change = externalChange(outputPath, recorded);
+      if (change === null) return;
+      throw new ExportOutputExistsError(
+        outputFileName,
+        `Plik „${outputFileName}” już istnieje w katalogu roboczym i zmienił się na dysku poza LexDocx od ostatniego eksportu (sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku); nie nadpisano go. Potwierdź nadpisanie (overwrite: true), aby zapisać nowy plik.`,
+      );
+    }
+    throw new ExportOutputExistsError(
+      outputFileName,
+      `Plik „${outputFileName}” już istnieje w katalogu roboczym i nie został utworzony w bieżącej sesji Huba (sprawdzono obecność pliku na dysku przez lstat); nie nadpisano go. Potwierdź nadpisanie (overwrite: true), aby zapisać nowy plik.`,
+    );
+  }
+
+  /** The server installs the gate that sends `editor:flush` to the windows of a document and waits for them. */
+  setEditorFlushGate(gate: EditorFlushGate | null): void {
+    this.editorFlushGate = gate;
+  }
+
+  /**
+   * Before an agent's operation the windows of the document save their pending edits (the save goes through the
+   * queue ahead of the operation, so the operation is validated on the lawyer's text: PROP-04). A window that still
+   * holds edits in the fragment the operation targets makes it a refusal (owner decision 6).
+   */
+  private async flushEditorBeforeAgent(toolName: string, args: Record<string, unknown>, flush: EditorFlushGuard = {}): Promise<ApplyResult | null> {
+    const targets = agentTargetAnchors(toolName, args);
+    if (!targets || !this.editorFlushGate) return null;
+    const docId = String(args.docId || this.activeDocId || '');
+    const session = this.sessions.get(docId);
+    if (!session) return null;
+    const started = Date.now();
+    const ack = await this.editorFlushGate(docId, session.projection.docRevision);
+    if (!ack) return null;
+    flush.flushId = ack.flushId;
+    this.lastFlush.set(docId, { ...ack, waitedMs: ack.waitedMs ?? Date.now() - started });
+    if (ack.unknown) {
+      // R3c item 4: the window cannot name the paragraphs it holds unsaved edits in; no agent operation may land.
+      this.appendLog(docId, { tool: toolName, status: 'rejected', summary: `Odrzucono ${toolName}: okno ma niezapisane poprawki w nieustalonych akapitach.`, reason: UNKNOWN_EDITING_MESSAGE });
+      return { status: 'rejected', reason: UNKNOWN_EDITING_MESSAGE };
+    }
+    // R3p B3a: which paragraphs the operation touches is known only when it is applied (after the operations queued
+    // before it), so the caret and unsaved-paragraph check waits for the document queue (editingRefusal).
+    if ((ack.caretParaIds ?? []).length === 0 && ack.pendingParaIds.length === 0) return null;
+    flush.ack = ack;
+    return null;
+  }
+
+  /**
+   * R3p B3a: the refusals an agent operation gets because the lawyer's window is in the paragraphs it touches: the
+   * caret paragraph (R3n D3b) and the paragraphs with unsaved edits. Runs inside the document queue, right before the
+   * operation is applied, so the paragraphs are those the arguments resolve to in the current bytes (the operations
+   * queued before it may have shifted the positional anchors). The paraIds come from the window's acknowledgement.
+   */
+  private async editingRefusal(docId: string, toolName: string, args: Record<string, unknown>, ack: EditorFlushAck): Promise<ApplyResult | null> {
+    const caret = ack.caretParaIds ?? [];
+    // The paraIds name paragraphs of the bytes the window holds; the working copy's bytes are the current ones.
+    const current = this.sessions.get(docId);
+    if (!current) return null;
+    const bytes = await withParaIds(current.lastGoodBytes);
+    // R3o B3: the paragraphs the operation really modifies or anchors to (a cell alias, a reply's parent thread, the
+    // paragraph after a table for an insert), not only the anchor its arguments name.
+    const real = (await agentTargetParagraphs(bytes, toolName, args, current.projection.comments, this.engine)) ?? agentTargetAnchors(toolName, args) ?? [];
+    // R3n D3b: never in the paragraph that holds the lawyer's caret (the rest of the document stays open).
+    const atCaret = caret.length ? anchorsOverlap(await anchorsForParaIds(bytes, caret), real) : [];
+    if (atCaret.length) {
+      const reason = caretParagraphMessage(atCaret);
+      this.appendLog(docId, { tool: toolName, status: 'rejected', anchorId: atCaret[0], summary: `Odrzucono ${toolName}: prawnik ma kursor w tym akapicie.`, reason });
+      return { status: 'rejected', reason };
+    }
+    if (ack.pendingParaIds.length === 0) return null;
+    const pending = await anchorsForParaIds(bytes, ack.pendingParaIds);
+    const hit = anchorsOverlap(pending, real);
+    if (hit.length === 0) return null;
+    const reason = editingFragmentMessage(hit);
+    this.appendLog(docId, { tool: toolName, status: 'rejected', anchorId: hit[0], summary: `Odrzucono ${toolName}: prawnik edytuje ten fragment w oknie.`, reason });
+    return { status: 'rejected', reason };
+  }
+
+  /**
+   * The bytes the window loads, with the revision they belong to. Every paragraph carries a w14:paraId (assigned the
+   * same way for the same bytes), so the window's paraIds name the hub's paragraphs for both engines.
+   */
+  async getWorkingCopy(docId: string): Promise<{ bytes: Uint8Array; docRevision: number; fileName: string; savedFrom?: string }> {
+    // R3b item 3: read through the document's FIFO queue, so bytes and revision come from the same finished state
+    // (never the previous bytes with the revision of an operation still being written and verified).
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono otwartego dokumentu o ID ${docId}`);
+      // R3k / R6 B3: a copy of the document's bytes with paraIds and missing Heading1/2/3 style definitions so the
+      // window can apply headings even on templates without heading styles (never mutates session memory).
+      const bytes = await withHeadingStyles(await withParaIds(session.lastGoodBytes));
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      // R3l: when a window save made this revision, the hash of the bytes the window sent (the hub stores them
+      // normalized, e.g. with paraIds), so the window can recognize its own late save.
+      const from = this.savedFrom.get(docId);
+      const savedFrom = from && from.revision === session.projection.docRevision ? from.sha256 : undefined;
+      return { bytes: copy, docRevision: session.projection.docRevision, fileName: session.projection.fileName, savedFrom };
+    });
+  }
+
+  /** anchor → paraId in the bytes the window loads (same ids as getWorkingCopy). */
+  async paraIdMap(docId: string): Promise<{ docRevision: number; paraIds: Record<string, string> }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono otwartego dokumentu o ID ${docId}`);
+      return { docRevision: session.projection.docRevision, paraIds: await paraIdsByAnchor(await withParaIds(session.lastGoodBytes)) };
+    });
+  }
+
+  /**
+   * The window saves the lawyer's edits. Same FIFO queue and guards as an agent's operation; a stale baseRevision
+   * is `stale` (HTTP 409) and the hub keeps nothing from the bytes. A refusal leaves the working copy unchanged.
+   */
+  async editorSave(docId: string, baseRevision: number, bytes: Uint8Array): Promise<
+    | { status: 'applied' | 'unchanged'; docRevision: number }
+    | { status: 'stale' | 'rejected'; docRevision: number; reason: string }
+  > {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono otwartego dokumentu o ID ${docId}`);
+      const model = session.projection;
+      if (!Number.isInteger(baseRevision) || baseRevision !== model.docRevision) {
+        return { status: 'stale' as const, docRevision: model.docRevision, reason: staleRevisionMessage(baseRevision, model.docRevision) };
+      }
+      const before = session.lastGoodBytes;
+      const beforeWithIds = await withParaIds(before);
+      if (
+        Buffer.compare(Buffer.from(before), Buffer.from(bytes)) === 0 ||
+        Buffer.compare(Buffer.from(beforeWithIds), Buffer.from(bytes)) === 0 ||
+        Buffer.compare(Buffer.from(await withHeadingStyles(beforeWithIds)), Buffer.from(bytes)) === 0
+      ) {
+        return { status: 'unchanged' as const, docRevision: model.docRevision };
+      }
+      const refuse = (reason: string) => {
+        this.appendLog(docId, { tool: 'editor_save', status: 'rejected', summary: 'Nie zapisano poprawek z okna.', reason });
+        return { status: 'rejected' as const, docRevision: model.docRevision, reason };
+      };
+      try {
+        await assertWellFormedDocxXml(Buffer.from(bytes), Buffer.from(before));
+      } catch (error) {
+        return refuse(`${EDITOR_SAVE_PREFIX} Pakiet z okna nie jest poprawnym plikiem .docx: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const removedParts = await removedPackageParts(before, bytes);
+      if (removedParts.length) return refuse(removedPartsMessage(removedParts));
+      // R4j C: the window does not change the identity (w14:paraId) of an existing comment; only the engine that writes paraIds is held to it.
+      if (session.engine === 'folio') {
+        const idRefusal = await commentIdentityRefusal(before, bytes);
+        if (idRefusal) return refuse(idRefusal);
+      }
+
+      let next: EngineSession;
+      try {
+        next = await this.openSession(bytes, {
+          docId, fileName: model.fileName, originalPath: model.originalPath, workingPath: model.workingPath,
+          sessionPath: model.sessionPath, originalSha256: model.originalSha256, mode: model.mode,
+          docRevision: model.docRevision, lastCheckpointAt: model.lastCheckpointAt,
+        });
+      } catch (error) {
+        return refuse(`${EDITOR_SAVE_PREFIX} Silnik nie otworzył pakietu z okna: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      next.restorePersisted({ docRevision: model.docRevision + 1, mode: model.mode, metadata: session.exportMetadata() });
+      // R3b: identity of every pending change first (decided, moved, or typed over), then the remaining checks.
+      const [beforeChanges, afterChanges] = await Promise.all([changeIdentities(before), changeIdentities(bytes)]);
+      const { refusal: identity, splits, addedForeign, retainedInsertedMarkIds } = analyzeIdentity(beforeChanges, afterChanges, this.defaultAuthor, model.mode === 'review');
+      if (identity) return refuse(identity);
+      // R3k D2 / R3l: every part of a change split by the lawyer's typing keeps that change's reason and verification
+      // flag ("do sprawdzenia"); the parts are found by position (analyzeIdentity), mapped to changeIds by w:id.
+      if (splits.length) {
+        const carried = carrySplitMetadata(
+          splits,
+          (await session.snapshot(this.defaultAuthor)).trackedChanges,
+          (await next.snapshot(this.defaultAuthor)).trackedChanges,
+          session.exportMetadata().changeReasons,
+        );
+        if (carried === null) return refuse(ambiguousSplitMessage(splits.length, [...new Set(splits.map((split) => split.author))].sort().join(', ')));
+        const metadata = session.exportMetadata();
+        next.restorePersisted({
+          docRevision: model.docRevision + 1, mode: model.mode,
+          metadata: { ...metadata, changeReasons: { ...metadata.changeReasons, ...carried } },
+        });
+      }
+      // R3c: review mode compares the text before changes in R paragraphs (a tracked Enter is not a paragraph break).
+      const untracked = model.mode === 'review' ? firstUntrackedDifference(beforeChanges, afterChanges) : null;
+      if (untracked !== null) {
+        const [anchor] = await anchorsForParaIds(await withParaIds(before), [untracked]);
+        return refuse(untrackedEditMessage(anchor ?? untracked));
+      }
+      const refusal = describeEditorSaveRefusal(
+        { model, snapshot: await session.snapshot(this.defaultAuthor) },
+        { model: next.projection, snapshot: await next.snapshot(this.defaultAuthor) },
+        this.defaultAuthor,
+        splits.map((split) => ({ author: split.author, texts: split.partTexts })),
+        addedForeign,
+      );
+      if (refusal) return refuse(refusal);
+      // R3o B5: the assistant counts as an own author in the XML comparison below, so its comments (and the metadata,
+      // anchors and threads of every other author's) are protected here by identity.
+      const commentRefusal = await protectedCommentsRefusal(await withParaIds(before), bytes, this.defaultAuthor);
+      if (commentRefusal) return refuse(commentRefusal);
+      const [left, right] = await Promise.all([readForeignPackageParts(before), readForeignPackageParts(bytes)]);
+      const own = this.ownAuthors(docId);
+      const violation = describeForeignInvariantViolation(collectForeignElements(left, own), collectForeignElements(right, own), [], {
+        dropComments: false, allowAddedCopies: false, canonical: true,
+      });
+      if (violation) return refuse(`${EDITOR_SAVE_PREFIX} ${violation}`);
+
+      if (next instanceof FolioEngineSession && session instanceof FolioEngineSession) {
+        next.refreshInsertedMarkMetadata(session, retainedInsertedMarkIds);
+      }
+      this.sessions.set(docId, next);
+      try {
+        await this.writeVerifiedCopy(docId, next, []);
+      } catch (error) {
+        this.sessions.set(docId, session);
+        return refuse(error instanceof Error ? error.message : String(error));
+      }
+      this.savedFrom.set(docId, { revision: next.projection.docRevision, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+      this.appendLog(docId, {
+        tool: 'editor_save',
+        status: 'applied',
+        summary: `Zapisano poprawki prawnika z okna (rev.${next.projection.docRevision}).`,
+      });
+      const snapshot = await this.snapshotOf(next);
+      const audit = runLegalAudit(next.projection);
+      this.audits.set(docId, audit);
+      this.emit({ type: 'doc:state', docId, payload: { model: next.projection, snapshot, audit } });
+      return { status: 'applied' as const, docRevision: next.projection.docRevision };
+    });
+  }
+}

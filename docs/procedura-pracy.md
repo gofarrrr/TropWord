@@ -1,0 +1,122 @@
+# Procedura pracy z dokumentem od klienta
+
+Ściąga dla prawnika: co robić, gdy klient przysyła dokument do sprawdzenia. Mapa ekranu, opis przycisków, skrótów, narzędzi MCP i komunikatów błędów znajduje się w **[Instrukcji obsługi](instrukcja-obslugi.md)**.
+
+> **Dokument żywy.** Opisuje to, co program robi naprawdę dziś. Każda zmiana w projekcie, która zmienia sposób pracy (nowy przycisk, nowy plik wynikowy, nowa blokada, nowa runda z listy „Czego jeszcze nie ma”), musi w tym samym commicie poprawić tę ściągę. Zasada jest zapisana w `AGENTS.md`.
+>
+> Ostatnia aktualizacja: 2026-12-09 (publikacja open-source pod nazwą **TropWord** na licencji Apache-2.0 — dawna nazwa robocza *LexDocx*, bez zmian w kontrakcie plików; stan po rundach R-WC1/R-WC4, R-UX1, R-WC2, R-UX2, R-WC5, R-PDF-F, R-AUD-PL, R-WC3, R6 B3, R-WC6 oraz R6 podgląd `.redline.docx` tylko do odczytu w oknie).
+
+## Zanim zaczniesz: jedna sprawa, jeden folder, numerowane wersje
+
+- Każda sprawa ma swój folder (katalog spraw podany przy starcie programu).
+- Plik od klienta zapisz jako **nową wersję**, nie nadpisuj poprzedniej: `umowa-najmu-v1.docx`, `umowa-najmu-v2.docx`, …
+- Wszystkie pliki robocze i wynikowe biorą nazwę od pliku, z którym pracujesz (`X`):
+
+| Plik | Co to jest |
+|---|---|
+| `X.docx` | dokument od klienta (oryginał, program go nie zmienia) |
+| `X.asystent.docx` | kopia robocza z propozycjami Asystenta i Twoimi decyzjami |
+| `X.asystent.session.json` | zapis sesji (uzasadnienia, oznaczenia „sprawdzone”, komentarze wewnętrzne) |
+| `X.klient.docx` | wersja dla klienta ze zmianami śledzonymi podpisanymi Twoim nazwiskiem |
+| `X.final.docx` | wersja czysta, wszystkie zmiany rozstrzygnięte |
+| `X.final.pdf` | wersja czysta w PDF |
+| `X.redline.docx` | wynik porównania dwóch wersji |
+
+## Wariant A: klient przysyła wersję czystą (bez poprawek)
+
+1. **Otwórz** dokument w oknie programu (lista dokumentów z folderu sprawy).
+2. **Poproś asystenta o recenzję** w Claude, Codexie albo T3 (połączonych z programem przez MCP), np. „Przejrzyj umowę pod kątem interesu najemcy, zaproponuj poprawki i komentarze”. Asystent:
+   - robi audyt prawniczy,
+   - wprowadza poprawki jako **zmiany śledzone** autora „Asystent”,
+   - dodaje komentarze,
+   - przy cytowaniach prawnych zapisuje, co zostało sprawdzone (pole `verification`; źródła i teczka sprawy pochodzą z Tropu).
+3. **Zdecyduj w oknie**: przyjmij albo odrzuć każdą propozycję; popraw coś ręcznie. Komentarze oznaczone jako wewnętrzne nie trafią do klienta. W długich umowach przyspiesz pracę panelem recenzji (patrz niżej: „Szybka recenzja w panelu zmian”).
+4. **Sprawdź dokument przed wysłaniem** (zakładka **Audyt prawniczy** → filtr **Przed wysłaniem**, szczegóły niżej): upewnij się, że nie zostały puste pola szablonu, pomylone role stron lub pojęcia ani zepsute hiperłącza.
+5. **Odeślij** („Eksportuj dla klienta”):
+   - `X.klient.docx`: poprawki widoczne jako zmiany śledzone, podpisane Twoim nazwiskiem, bez śladu „Asystenta” i bez metadanych roboczych;
+   - albo `X.final.docx` / `X.final.pdf`, jeśli wysyłasz gotowy tekst.
+
+## Wariant B: klient przysyła wersję z poprawkami (zmiany śledzone)
+
+1. **Otwórz** dokument. Poprawki klienta lub drugiej strony widać jako zmiany innego autora, z jego nazwiskiem.
+2. **Ich zmiany są chronione**: Asystent nie może edytować wewnątrz cudzej zmiany (program odrzuca taką próbę). Może je za to skomentować.
+3. **Zdecyduj o ich zmianach**: przyjmij albo odrzuć pojedynczo albo hurtem („przyjmij/odrzuć wszystkie zmiany autora”). Na to dołóż własne poprawki, z Asystentem albo bez.
+4. **Odeślij**:
+   - `X.klient.docx`: nierozstrzygnięte zmiany drugiej strony zostają pod jej nazwiskiem, Twoje są podpisane Tobą;
+   - wersji czystej (`X.final.docx` / `X.final.pdf`) program **nie zrobi**, dopóki zostały nierozstrzygnięte zmiany drugiej strony. To celowa blokada przed wysłaniem tekstu z niezaakceptowanymi poprawkami.
+
+## Wariant C: klient przysyła „czystą” wersję, ale coś w niej po cichu zmienił
+
+1. Kliknij **„Porównaj wersje”**:
+   - Wersja A: plik, który ostatnio wysłałeś (np. `umowa-najmu-v1.final.docx`),
+   - Wersja B: to, co przyszło (`umowa-najmu-v2.docx`).
+2. Program zapisze `umowa-najmu-v2.redline.docx`: każda różnica jest w nim zmianą śledzoną, także te, o których klient nie wspomniał.
+3. Po zakończeniu możesz od razu kliknąć **„Otwórz podgląd w oknie”** (albo wrócić do tego pliku później przez listę dokumentów — sekcja **„Porównania (.redline.docx) — podgląd tylko do odczytu”**): zobaczysz dokument z naniesionymi różnicami oraz klikalną listę różnic w prawym panelu (skróty `J` / `K`), bez tworzenia kopii roboczej ani ryzyka przypadkowej edycji. Przycisk **„Wróć do dokumentu roboczego”** wraca do aktywnej umowy.
+4. Jeśli któraś wersja ma nierozstrzygnięte zmiany, których nie da się bezpiecznie rozstrzygnąć automatycznie, program odmówi porównania i powie dlaczego.
+5. Jeśli chcesz nanosić własne poprawki, wróć do dokumentu roboczego i pracuj jak w wariancie B (albo pobierz `.redline.docx`).
+
+## Szybka recenzja w panelu zmian
+
+- **Auto-przeskok po decyzji**: w prawym panelu opcja **„Po decyzji przejdź do następnej”** jest domyślnie włączona (zapamiętywana lokalnie w przeglądarce). Po kliknięciu „Przyjmij” albo „Odrzuć” program od razu zaznacza i przewija okno dokumentu oraz panel do kolejnej otwartej zmiany w kolejności dokumentu. Gdy nie zostanie już żadna otwarta zmiana, panel pokazuje pusty stan.
+- **Skróty klawiaturowe recenzji** (działają wyłącznie wtedy, gdy kursor jest poza treścią dokumentu i polami tekstowymi — nie przeszkadzają w pisaniu ani w polskich znakach z `Alt`, a decyzje przechodzą przez te same zabezpieczenia i odmowy co przyciski):
+  - `J` — następna zmiana,
+  - `K` — poprzednia zmiana,
+  - `A` — przyjmij zaznaczoną zmianę,
+  - `R` — odrzuć zaznaczoną zmianę,
+  - `?` — otwiera lub zamyka krótką ściągę skrótów (można też kliknąć ikonę `?` w nagłówku panelu),
+  - `Esc` — zamyka otwarte okno.
+- **Wyszukiwanie i filtry w panelu**:
+  - pole **„Szukaj w zmianach i komentarzach…”** przeszukuje treść zmian, uzasadnień, cytowań oraz komentarzy i odpowiedzi;
+  - lista **„Wszyscy autorzy”** filtruje zmiany i komentarze do wybranego autora;
+  - zakładka zakresu **„Do sprawdzenia”** skupia w jednym miejscu pozycje wymagające uwagi prawnika: otwarte propozycje Asystenta (oraz zmiany z otwartą flagą weryfikacji), otwarte komentarze Asystenta/do sprawdzenia oraz nierozstrzygnięte uwagi audytu prawniczego (ten sam filtr „Tylko do sprawdzenia” działa również w zakładce „Audyt prawniczy”).
+
+## Kontrola przed wysłaniem (zakładka „Audyt prawniczy”)
+
+Zanim wyeksportujesz `X.klient.docx`, `X.final.docx` albo `X.final.pdf` (szczególnie przed złożeniem pisma do sądu lub wysłaniem gotowej umowy), otwórz w prawym panelu zakładkę **Audyt prawniczy**, kliknij **„Uruchom audyt”** i sprawdź filtr **Przed wysłaniem**:
+
+1. **Puste pola szablonu** *(ostrzeżenia)*: program wyłapuje pozostawione pola wzoru (`[…]`, `[...]`, `___`, `….`, `XX`, `[data]`, `[imię i nazwisko]`, `{{…}}`, `dd.mm.rrrr`). Kliknięcie uwagi przenosi od razu do akapitu.
+2. **Pary pojęć mylących** *(ostrzeżenia „do sprawdzenia”)*: program zwraca uwagę na niespójne role stron wobec preambuły (np. `Zleceniodawca` przy zdefiniowanym `Zamawiającym`), odwrócone świadczenia (`Najemca / Wynajmujący`, `Zleceniodawca / Zleceniobiorca`, `Zamawiający / Wykonawca`), pomieszane `odstąpienie / wypowiedzenie` oraz `kara umowna / odszkodowanie` (w tym karę umowną przy opóźnieniu w płatności pieniężnej). To ostrzeżenia do oceny prawnika, nigdy twarda blokada eksportu.
+3. **Polska typografia** *(informacje)*: cudzysłowy proste (`"..."`), łącznik (`-`) zamiast półpauzy w zakresach lub między spacjami oraz podwójne spacje. Przed finalnym składem do PDF możesz dodatkowo zaznaczyć **„Sprawdzaj spójniki (twarde spacje)”** (domyślnie wyłączone), aby zobaczyć zgrupowane braki twardych spacji po `a, i, o, u, w, z`.
+4. **Hiperłącza i adresy URL** *(informacje)*: uszkodzone hiperłącza (brak relacji, brak zakładki, link do pliku lokalnego na dysku), nieaktywne hiperłącza bez celu oraz adresy URL wpisane zwykłym tekstem — przydatne przed złożeniem pisma do sądu lub wysyłką PDF.
+5. **Odesłania `§` i załączniki**: w filtrze **Odesłania** audyt rozpoznaje również umowy, w których numeracja paragrafów (`§ 1`, `§ 2`, …) pochodzi ze stylu akapitu (`styles.xml` / `basedOn`), dzięki czemu nie zgłasza fałszywych błędów dla poprawnych odesłań do paragrafów numerowanych stylem.
+
+## Eksport do PDF: ostrzeżenia i odmowy
+
+- Przed zapisem PDF program sprawdza, czy w PDF jest cały tekst dokumentu (akapity, nagłówki, stopki, przypisy), czy wszystkie znaki mieszczą się w czcionkach PDF, czy nagłówek/stopka nie nachodzą na treść oraz czy dokument nie używa czcionek spoza 8 wbudowanych rodzin PDF (z uwzględnieniem `w:altName` z `word/fontTable.xml`, stylów i motywu dokumentu).
+- **Odmowa** („w wygenerowanym pliku brakuje … akapitu”): PDF nie powstał, bo zgubiłby tekst. Tego nie da się obejść potwierdzeniem.
+- **Ostrzeżenie o czcionkach spoza zestawu PDF**: już po wybraniu trybu „Wersja czysta” w oknie eksportu (oraz przy kliknięciu „Zapisz PDF”) program podaje listę użytych czcionek wraz z rodziną zastępczą (np. `„KancelariaCustomSans” → Carlito (wg altName: Calibri)`) i ostrzega, że inne szerokości znaków mogą zmienić podział stron i układ podpisów. Eksport PDF zostaje dozwolony po kliknięciu „Zapisz mimo to” — przed wysłaniem pliku do klienta sprawdź wzrokowo podział stron i stronę podpisów. Tę samą listę (`missingFonts`) widzi też asystent AI w `inspect_document`.
+- **Inne ostrzeżenia** (np. nagłówek lub stopka nachodzi na treść, czcionka nie ma znaku): również możesz potwierdzić „Zapisz mimo to”.
+
+## Praca z innym edytorem (np. WordCraft)
+
+- Pisz i formatuj `X.docx` w innym edytorze **przed** otwarciem go w tym programie.
+- Pliki wynikowe (`X.klient.docx`, `X.redline.docx`, `X.final.docx`) otwieraj w innym edytorze tylko do czytania i drukowania, bez zapisywania.
+- **Nie edytuj `X.asystent.docx` w innym edytorze**: może odkleić uzasadnienia i oznaczenia „sprawdzone” od zmian.
+- W innym edytorze ustaw **dokładnie to samo nazwisko autora** co w tym programie (`--author`); inaczej Twoje zmiany będą wyglądać jak zmiany drugiej strony.
+- **Gdy w pliku znajdą się zmiany lub komentarze pod domyślną nazwą z innego edytora albo wariantem Twojego nazwiska (np. `WordCraft User`, `Author`, `Anna Nowak` zamiast `r.pr. Anna Nowak`)**:
+  - przy otwarciu dokumentu oraz w oknie **„Eksportuj dla klienta”** LexDocx wykrywa znane aliasy domyślne (`WordCraft User`, `Author`, `Autor`, `Microsoft Office User`, `Word User`, `User`, `Użytkownik`, `Unknown Author`) oraz prawdopodobne warianty Twojego nazwiska (różnice w tytule `r.pr.`/`adw.`/`mec.`, wielkości liter, polskich znakach lub odstępach) i wyświetla czytelne ostrzeżenie;
+  - bez Twojego potwierdzenia program działa w trybie **fail-closed**: eksport czysty (`X.final.docx` i `X.final.pdf`) pozostaje zablokowany, a komunikat odmowy wymienia wykryty alias i wskazuje sposób naprawy; w `X.klient.docx` program nie przepisuje po cichu cudzych autorów;
+  - jeśli to rzeczywiście Twoje poprawki, kliknij przycisk **„Traktuj „…” jako własnego autora”** (w banerze u góry okna lub w oknie eksportu). Decyzja zapisuje się w `X.asystent.session.json` dla tego dokumentu i można ją w każdej chwili cofnąć przyciskiem **„Cofnij”** w oknie eksportu;
+  - po potwierdzeniu zmiany tego aliasu liczą się jako Twoje: `X.klient.docx` podpisuje je Twoim nazwiskiem (w treści, komentarzach, wykazie osób i właściwościach pliku), a eksport czysty (`X.final.docx` i `X.final.pdf`) nie jest już przez nie blokowany. Zmiany rzeczywiście innych autorów (strony przeciwnej) pozostają zablokowane i nietykalne;
+  - przy eksporcie `X.klient.docx` i `X.final.docx` program usuwa z właściwości dokumentu (`docProps`) nazwę aplikacji `WordCraft` oraz domyślne `WordCraft User`.
+- **Gdy plik zmieni się na dysku poza programem w czasie pracy**:
+  - LexDocx **pasywnie obserwuje katalog otwartego dokumentu** (`fs.watch` z krótkim opóźnieniem zbiorczym i kontrolą `sha256`): jeśli zapiszesz `X.docx` albo `X.asystent.docx` w innym programie (np. w Wordzie lub WordCraft), w oknie od razu pojawia się czerwony baner ostrzegawczy — bez czekania na zapis, eksport czy ponowne otwarcie (sam zapis z LexDocx ani dotknięcie daty pliku bez zmiany bajtów nie wywołują fałszywego alarmu);
+  - dodatkowo zapis kopii roboczej, eksport (`X.klient.docx`, `X.final.docx`, `X.final.pdf`) oraz „Przywróć oryginał” sprawdzają rozmiar, czas modyfikacji i sumę `sha256` (oraz obecność pliku na dysku). Jeśli `X.docx` albo `X.asystent.docx` zmieniły się poza LexDocx, program **odmawia operacji** i podaje nazwę zmienionego pliku — nic nie zostaje nadpisane ani usunięte;
+  - ponowne otwarcie już otwartego dokumentu lub odświeżenie karty również zgłasza zewnętrzną zmianę (zamiast po cichu zwracać starą wersję z pamięci);
+  - na banerze masz trzy akcje do wyboru:
+    1. **„Przeładuj z dysku”** — wczytuje aktualny plik z dysku bez restartu programu (jeśli w pamięci są niezapisane lub rozbieżne z dyskiem zmiany Asystenta, program najpierw prosi o potwierdzenie przed ich odrzuceniem);
+    2. **„Porównaj z wersją na dysku (redline)”** — porównuje bieżący stan sesji (w tym bieżącą, jeszcze niezapisaną treść z okna edytora) ze zmienionym plikiem na dysku i zapisuje `X.redline.docx` do pobrania (z tymi samymi strażnikami otwartych zmian i nadpisywania co „Porównaj wersje”; opcja ukryta, jeśli plik został usunięty z dysku);
+    3. **„Zignoruj i zapisz jako kopię”** — zapisuje bieżącą sesję (wraz z niezapisaną treścią z okna edytora) jako nowy, osobny plik `X.kopia-RRRRMMDD-GGMMSS.docx` (czas lokalny; przy kolizji nazwy z dopiskiem `-2`, `-3`, …) obok oryginału, nie dotykając zmienionego pliku na dysku. Zamyka baner, ale dalszy zapis i eksport otwartego dokumentu pozostają zablokowane, dopóki nie przeładujesz go z dysku albo nie otworzysz zapisanej kopii.
+- **Gdy `X.asystent.docx` został zmieniony poza programem między sesjami (np. po zamknięciu i ponownym uruchomieniu LexDocx albo po przeładowaniu z dysku)**:
+  - `X.asystent.session.json` przechowuje sumę kontrolną `workingSha256` ostatniej kopii roboczej zapisanej przez LexDocx oraz odciski treści zmian;
+  - przy ponownym otwarciu program porównuje `sha256` pliku na dysku z `workingSha256` i wyświetla wyraźny baner ostrzegawczy w oknie (oraz w snapshocie/MCP);
+  - zamiast ślepo przypisywać uzasadnienia i flagi `verifications` po przenumerowanym `w:id`, program dopasowuje je po treści zmiany (autor, rodzaj, tekst i kontekst akapitu);
+  - gdy dopasowanie jest niejednoznaczne albo brak jednoznacznego odpowiednika, program działa w trybie **fail-closed**: **nie przypisuje** starych metadanych ani weryfikacji do innej zmiany i oznacza zmianę jako **„do sprawdzenia”** (blokuje zbiorczą akceptację i wymaga uwagi przed eksportem czystym).
+- **Ochrona przed nadpisaniem `X.klient.docx` i `X.final.docx`**:
+  - ponowny eksport pliku, który zapisała ta sama sesja programu i którego nikt nie zmienił na dysku, odbywa się bez dodatkowych pytań;
+  - jeśli `X.klient.docx` albo `X.final.docx` zmienił się poza programem od ostatniego eksportu (albo istniał wcześniej w katalogu), program odmawia nadpisania (kod `output_exists`) i zostawia plik na dysku nietknięty, dopóki nie potwierdzisz nadpisania (zaznaczenie pola **„Nadpisz istniejący plik …”** w oknie eksportu / `overwrite: true`). Dowiązania symboliczne są zawsze odrzucane.
+- Szczegóły: `docs/review/sonda-wordcraft.md`, `docs/review/runda-r-wc1.md`, `docs/review/runda-r-wc2.md`, `docs/review/runda-r-wc3.md`, `docs/review/runda-r-wc5.md`, `docs/review/runda-r-wc6.md`.
+
+## Czego jeszcze nie ma (aktualizuj, gdy się pojawi)
+
+- Edycja i rozstrzyganie zmian bezpośrednio wewnątrz pliku `X.redline.docx` (obecnie `X.redline.docx` otwiera się w oknie w trybie **podglądu tylko do odczytu**, bez tworzenia kopii roboczej; do dalszej edycji używaj pliku roboczego umowy lub pobierz `.redline.docx`).

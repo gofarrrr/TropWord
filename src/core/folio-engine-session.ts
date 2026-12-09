@@ -1,0 +1,1792 @@
+import {
+  FolioDocxReviewer,
+  createFolioAITextRangeHandle,
+  type FolioAIEditSnapshot,
+  type FolioReviewChange,
+  type FolioReviewComment,
+} from '@stll/folio-core/server';
+import type {
+  ApplyResult,
+  CitationVerification,
+  CommentThread,
+  DocumentModel,
+  DocumentSnapshot,
+  ParagraphBlock,
+  TextSegment,
+  TrackedChangeSummary,
+  TypographyScope,
+  ValidatedCommentCommand,
+  ValidatedEditCommand,
+  ValidatedInsertParagraphCommand,
+  WorkMode,
+} from './types';
+import type { TypographyApplyResult, TypographyUpdate } from './legal-audit';
+import { TYPOGRAPHY_REVIEW_LOCK, hasOpenVerificationFlag, normalizeCitationVerifications, typographyUpdates } from './legal-audit';
+import { textHunks } from './text-hunks';
+import { editorAdapter } from './editor-adapter';
+import { foreignChangeKeys, parseDocxBuffer, type ForeignChangeKey } from './ooxml-engine';
+import { applyXmlEdits, documentParagraphPlaces, packageExportParts, passiveWordParts, storyPartsByDocument, type XmlEdit } from './ooxml-structure';
+import { paraIdAt, w14ParaIdOf, w14Prefixes, withParaIds } from './para-ids';
+import { withCommentParaIds } from './comment-para-ids';
+import { NO_UTF16_PARTS, fromFolioView, toFolioView, utf16Parts, type Utf16Parts } from './folio-input';
+import { renumberRevisions, revisionTagIds, stableRevisionIds, type RevisionSignature, type Shortened, type ShortenedInDecision } from './folio-revision-ids';
+import { decisionMismatch, proposalMismatch, revisionOffsets, rewriteMismatch } from './revision-views';
+import { indexXmlElements, type XmlElementSpan } from './xml-spans';
+import { declaredAsUtf8, decodeXmlBytes } from './xml-text';
+import JSZip from 'jszip';
+import { findXmlIllegalCharacter, getNormalizedParagraphText, xmlIllegalCharacterMessage } from './anchor-validator';
+import { describeScopeViolation } from './scope-guard';
+import { collectForeignElements, ForeignInvariantError, foreignBoundaryAtOwnInsertion, readForeignPackageParts } from './foreign-invariant';
+import type {
+  EngineOpenMeta,
+  EngineSession,
+  ResolveByAuthorOutcome,
+  SessionMetadata,
+  VerifiedBytes,
+} from './engine-session';
+import { equalBytes } from './bytes';
+
+const ASSISTANT = 'Asystent';
+const unpaired = (anchorId: string) =>
+  `nie zastosowano: kotwicy ${anchorId} nie powiązano z akapitem silnika folio (sprawdzono w14:paraId akapitu kotwicy w word/document.xml wśród akapitów folio); dokument się nie zmienił.`;
+/** Text compared with what the agent asked for: NBSP and narrow NBSP as a space, no non-breaking or soft hyphen. */
+const comparable = (text: string) => text.replace(/[\u00a0\u202f]/g, ' ').replace(/[\u2011\u00ad]/g, '');
+/** A sentence when folio's text in [start, end) is not `wanted` (finding 6: refuse rather than edit the wrong place). */
+function rangeMismatch(anchorId: string, field: 'oldText' | 'quote', wanted: string, folioText: string, start: number, end: number): string | null {
+  const found = folioText.slice(start, end);
+  if (comparable(found) === comparable(wanted)) return null;
+  return `nie zastosowano: w akapicie silnika folio dla kotwicy ${anchorId} w miejscu wyliczonym z inspect_document stoi „${found}”, a nie ${field} „${wanted}” (porównano znak po znaku; spacja niełamliwa = spacja, bez łącznika niełamliwego i miękkiego); dokument się nie zmienił.`;
+}
+const NO_RANGE = 'nie zastosowano: silnik folio nie zbudował zakresu tekstu dla tej operacji (createFolioAITextRangeHandle nie zwrócił zakresu); dokument się nie zmienił.';
+const REPACK_REFUSED = 'nie zastosowano: silnik folio odmówił zapisu pakietu (także z pełnym przepakowaniem); kopia robocza się nie zmieniła.';
+const COMMENT_PARTS = [
+  'word/comments.xml',
+  'word/commentsExtended.xml',
+  'word/commentsIds.xml',
+  'word/commentsExtensible.xml',
+  'word/people.xml',
+  '[Content_Types].xml',
+  'word/_rels/document.xml.rels',
+];
+
+type ChangeMeta = SessionMetadata['changeReasons'][string];
+type CommentMeta = SessionMetadata['commentMeta'][string];
+
+interface FolioBlock {
+  id: string;
+  kind: string;
+  text?: string;
+  table?: { tableIndex: number; outerTableIndex?: number; rowIndex: number; cellIndex: number };
+}
+
+/** R5b: one listed change ready to be decided (see planDecision). */
+interface DecisionPlan {
+  changeId: string;
+  group: string[];
+  ids: number[];
+  targets: number[];
+  blocks: string[];
+}
+
+interface SavedState {
+  docRevision: number;
+  mode: WorkMode;
+  lastCheckpointAt: string | null;
+  changeMeta: Map<string, ChangeMeta>;
+  commentMeta: Map<string, CommentMeta>;
+  resolved: Map<string, boolean>;
+}
+
+const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+};
+
+/**
+ * Maps offsets in the projection's visible text (no footnote markers, no tabs) to offsets in folio's block text
+ * (which carries `[^1]`, `\t` and similar). The projection text must be a subsequence of folio's text; returns
+ * null when it is not, so the caller refuses instead of editing the wrong place.
+ */
+export function mapOffsets(projected: string, folio: string): number[] | null {
+  const map: number[] = [];
+  let j = 0;
+  for (let i = 0; i < projected.length; i++) {
+    const ch = projected[i];
+    while (j < folio.length && !sameChar(folio[j], ch)) j++;
+    if (j >= folio.length) return null;
+    map.push(j);
+    j++;
+  }
+  map.push(j);
+  return map;
+}
+
+/** A23: a non-breaking space in the document matches an ordinary space (and the other way round). */
+function sameChar(a: string, b: string): boolean {
+  if (a === b) return true;
+  const space = (c: string) => c === ' ' || c === ' ' || c === ' ';
+  return space(a) && space(b);
+}
+
+function paragraphsOf(model: DocumentModel): ParagraphBlock[] {
+  const list: ParagraphBlock[] = [];
+  for (const block of model.blocks) {
+    if (block.kind === 'paragraph') list.push(block);
+    else for (const row of block.rows) for (const cell of row.cells) for (const p of cell.paragraphs) list.push(p);
+  }
+  return list;
+}
+
+interface ProjectedAnchor {
+  anchorId: string;
+  text: string;
+  table?: { tableIndex: number; rowIndex: number; colIndex: number };
+}
+
+function projectedAnchors(model: DocumentModel): ProjectedAnchor[] {
+  const list: ProjectedAnchor[] = [];
+  for (const block of model.blocks) {
+    if (block.kind === 'paragraph') {
+      list.push({ anchorId: block.anchorId, text: getNormalizedParagraphText(block) });
+    } else {
+      const tableIndex = Number(/^tbl_(\d+)/.exec(block.tableId)?.[1] ?? -1);
+      for (const row of block.rows) for (const cell of row.cells) for (const p of cell.paragraphs) {
+        list.push({ anchorId: p.anchorId, text: getNormalizedParagraphText(p), table: { tableIndex, rowIndex: row.rowIndex, colIndex: cell.colIndex } });
+      }
+    }
+  }
+  return list;
+}
+
+/**
+ * Anchors `p_NNN` / `tbl_…` come from block order (the read projection); this pairs each with the folio block
+ * (its `paraId` after the first save) in the same order. A table-cell anchor pairs only with a block of the same
+ * top-level table, row and cell; the anchor's text must be a subsequence of the block's text.
+ */
+export function pairAnchors(anchors: readonly ProjectedAnchor[], blocks: readonly FolioBlock[]): Map<string, string> {
+  const pairs = new Map<string, string>();
+  let j = 0;
+  for (const anchor of anchors) {
+    for (let k = j; k < blocks.length; k++) {
+      const block = blocks[k];
+      if (block.kind === 'diagnostic' || typeof block.text !== 'string') continue;
+      const inTable = Boolean(block.table);
+      if (inTable !== Boolean(anchor.table)) continue;
+      if (anchor.table && block.table) {
+        const outer = block.table.outerTableIndex ?? block.table.tableIndex;
+        if (outer !== anchor.table.tableIndex || block.table.tableIndex !== outer) continue;
+        if (block.table.rowIndex !== anchor.table.rowIndex || block.table.cellIndex !== anchor.table.colIndex) continue;
+      }
+      if (!mapOffsets(anchor.text, block.text)) continue;
+      // An empty anchor pairs only with a block that also reads as empty: folio's text may still hold a tab or a
+      // note marker, which the read projection does not show (a tab-only paragraph is empty in inspect_document).
+      if (anchor.text === '' && !anchor.table && block.text.replace(/\[\^[^\]]*\]/g, '').replace(/\t/g, '') !== '') continue;
+      pairs.set(anchor.anchorId, block.id);
+      j = k + 1;
+      break;
+    }
+  }
+  return pairs;
+}
+
+/**
+ * R2d: anchor → folio block by the paragraph's w14:paraId in the same bytes (folio uses the paraId as the block id).
+ * A paraId that two paragraphs share, or that folio does not list, leaves the anchor unpaired (a refusal later).
+ */
+export function pairByParaId(documentXml: string, blocks: readonly FolioBlock[]): Map<string, string> {
+  const byId = new Map(blocks.filter((b) => b.kind !== 'diagnostic').map((b) => [b.id.toUpperCase(), b.id]));
+  const prefixes = w14Prefixes(documentXml);
+  const places = documentParagraphPlaces(documentXml).map((place) => ({ anchorId: place.anchorId, id: paraIdAt(documentXml, place.start, prefixes) }));
+  const count = new Map<string, number>();
+  for (const { id } of places) if (id) count.set(id, (count.get(id) ?? 0) + 1);
+  const pairs = new Map<string, string>();
+  for (const { anchorId, id } of places) {
+    if (id && count.get(id) === 1 && byId.has(id)) pairs.set(anchorId, byId.get(id)!);
+  }
+  return pairs;
+}
+
+const refusal = (reason: string): ApplyResult => ({ status: 'rejected', reason });
+
+/** The parts of folio 0.89's reviewer that resolve several revisions in one session commit (not public API). */
+interface ReviewerResolveInternals {
+  engine?: { session?: { prepareResolve?: (state: unknown, options: { revisionIds: number[]; resolution: 'accept' | 'reject'; before: unknown[] }) => { isErr(): boolean } } };
+  state?: unknown;
+  resolveOnSession?: (prepared: unknown) => { resolved: boolean };
+}
+
+const RESOLVE_TOGETHER = new Set(['insertion', 'deletion']);
+
+/**
+ * R-UX2: explanation attached to header, footer, footnote and endnote changes in folio snapshots.
+ * Folio decides single changes only in the main body; those story-part changes must be resolved in Word.
+ */
+export const FOLIO_STORY_RESOLUTION_MESSAGE =
+  'Zmiany w nagłówku, stopce lub przypisie można rozstrzygnąć tylko w Wordzie (silnik folio obsługuje pojedyncze decyzje wyłącznie w treści głównej).';
+
+/**
+ * R5b: resolves text insertions and deletions in ONE folio session commit, the way folio's own acceptChange and
+ * rejectChange resolve one (`prepareResolve` takes a list of revision ids; the public methods pass one). Every
+ * `acceptChange` / `rejectChange` is a pass over the whole document, so 60 of them cost 60 passes. Only plain text
+ * revisions go this way (a section, table or paragraph-property change takes folio's own path); anything folio
+ * leaves pending, or a reviewer without these internals, is left to the caller's one-by-one loop (false: nothing
+ * was resolved here). The caller's post-condition checks the result from the saved bytes either way.
+ */
+function resolveTogether(reviewer: FolioDocxReviewer, ids: readonly number[], action: 'accept' | 'reject'): boolean | string {
+  const inner = reviewer as unknown as ReviewerResolveInternals;
+  const session = inner.engine?.session;
+  if (typeof session?.prepareResolve !== 'function' || typeof inner.resolveOnSession !== 'function') return false;
+  const kinds = new Map(reviewer.getChanges().map((change) => [change.id, String(change.type)]));
+  if (!ids.every((id) => RESOLVE_TOGETHER.has(kinds.get(id) ?? ''))) return false;
+  let prepared: { isErr(): boolean };
+  try {
+    prepared = session.prepareResolve.call(session, inner.state, { revisionIds: [...ids], resolution: action, before: [] });
+  } catch {
+    // Nothing was changed yet: the one-by-one loop decides what is left and says why it could not.
+    return false;
+  }
+  if (prepared.isErr()) return false;
+  try {
+    inner.resolveOnSession.call(reviewer, prepared);
+    return true;
+  } catch {
+    // R5b-B (nit): the reviewer may be half changed; a refusal makes the step return to the bytes before it (the
+    // caller then decides the changes one by one on a fresh reviewer).
+    return 'nie zastosowano: silnik folio przerwał rozstrzyganie zmian naraz; przywrócono stan sprzed decyzji i decyzji nie zapisano.';
+  }
+}
+
+/**
+ * What one folio step may change: its parts and paragraphs (scope guard); R2g: which view the step must keep (R for
+ * a tracked proposal and a rejection, A for an acceptance), and a post-condition on word/document.xml before and after.
+ */
+interface CommitScope {
+  parts: readonly string[];
+  paragraphs: (blocks: readonly FolioBlock[], before: Set<string>) => Set<string>;
+  preserves?: 'R' | 'A';
+  post?: (beforeXml: string, afterXml: string) => string | null;
+  /**
+   * R5b-F (F2), R5b-G: a decision and the w:ids it decides: an insertion that only lost text (a deletion nested in it
+   * decided) keeps its w:id when that is unambiguous.
+   */
+  decided?: ReadonlySet<number>;
+}
+
+async function documentXml(bytes: Uint8Array): Promise<string> {
+  const entry = (await JSZip.loadAsync(bytes)).file('word/document.xml');
+  return entry ? decodeXmlBytes(await entry.async('uint8array'), false) : '';
+}
+
+const KIND_PL: Record<string, string> = { ins: 'wstawienie', del: 'usunięcie' };
+
+/**
+ * The folio engine (`@stll/folio-core` FolioDocxReviewer) behind the EngineSession seam (R2, flag
+ * LEXDOCX_ENGINE=folio). folio applies the operations and writes the bytes; the read projection (the DocumentModel
+ * the validators, the audit and the MCP answers read) is parsed from those bytes after every operation, so
+ * anchors stay `p_NNN` / `tbl_…` and change ids are `chg_<w:id>`. Every operation is saved in memory at once and
+ * checked by the scope guard; a violation is a refusal and the session returns to its last good bytes.
+ */
+export class FolioEngineSession implements EngineSession {
+  readonly engine = 'folio' as const;
+  private reviewer: FolioDocxReviewer;
+  private current: Uint8Array;
+  private good: Uint8Array;
+  /** R2f (item 1): every revision w:id this session has seen; a new revision never gets one of them. */
+  private readonly revisionIdsSeen = new Set<number>();
+  private pending = false;
+  private anchorBlocks = new Map<string, string>();
+  private documentXml = '';
+  /**
+   * The bytes the session was opened from and the same bytes with paraIds. Until the first operation a save writes
+   * the original bytes (T-02a: open and save change nothing); in memory the session always stands on the ids.
+   */
+  private opened?: { original: Uint8Array; withIds: Uint8Array };
+  /** R7a-2: the parts stored in UTF-16 that folio cannot read; folio sees them as UTF-8 (src/core/folio-input.ts). */
+  private utf16: Utf16Parts = NO_UTF16_PARTS;
+  private sameBytes = equalBytes;
+  private changeMeta = new Map<string, ChangeMeta>();
+  private commentMeta = new Map<string, CommentMeta>();
+  private resolved = new Map<string, boolean>();
+  private saved: SavedState;
+  /** True when the last in-memory save had to rewrite the whole package. */
+  lastSaveRepacked = false;
+  /**
+   * R5b: what the main reviewer reads (blocks, changes, comments), read once per state. Each read is a full pass over
+   * folio's document; the cache belongs to one reviewer object and is dropped after every call that can change it
+   * (an operation, a save, resolving a comment); a new reviewer (restore, reopen) starts without one.
+   */
+  private readCache?: { reviewer: FolioDocxReviewer; snapshot?: FolioAIEditSnapshot; changes?: FolioReviewChange[]; comments?: FolioReviewComment[] };
+
+  private cached() {
+    if (this.readCache?.reviewer !== this.reviewer) this.readCache = { reviewer: this.reviewer };
+    return this.readCache;
+  }
+
+  private folioSnapshot(): FolioAIEditSnapshot {
+    const cache = this.cached();
+    return cache.snapshot ??= this.reviewer.snapshot();
+  }
+
+  private folioBlocks(): FolioBlock[] {
+    return this.folioSnapshot().blocks as unknown as FolioBlock[];
+  }
+
+  /**
+   * R5b: options for one folio operation on `reviewer`. On the main reviewer folio is given the snapshot this session
+   * already read of the same state (the ranges were built from it), instead of reading the whole document again.
+   */
+  private applyOptions(reviewer: FolioDocxReviewer) {
+    return {
+      undefinedReferences: 'refuse' as const,
+      ...(reviewer === this.reviewer && this.readCache?.reviewer === reviewer && this.readCache.snapshot ? { snapshot: this.readCache.snapshot } : {}),
+    };
+  }
+
+  private folioChanges(): FolioReviewChange[] {
+    const cache = this.cached();
+    return cache.changes ??= this.reviewer.getChanges();
+  }
+
+  private folioComments(): FolioReviewComment[] {
+    const cache = this.cached();
+    return cache.comments ??= this.reviewer.getComments();
+  }
+
+  private blocksOf(reviewer: FolioDocxReviewer): FolioBlock[] {
+    return reviewer === this.reviewer ? this.folioBlocks() : reviewer.snapshot().blocks as unknown as FolioBlock[];
+  }
+
+  private changesOf(reviewer: FolioDocxReviewer): FolioReviewChange[] {
+    return reviewer === this.reviewer ? this.folioChanges() : reviewer.getChanges();
+  }
+
+  private constructor(
+    readonly projection: DocumentModel,
+    reviewer: FolioDocxReviewer,
+    bytes: Uint8Array,
+    private readonly meta: EngineOpenMeta,
+  ) {
+    this.reviewer = reviewer;
+    this.current = bytes;
+    this.good = bytes;
+    this.saved = this.captureState();
+  }
+
+  static async open(original: Uint8Array, meta: EngineOpenMeta): Promise<FolioEngineSession> {
+    // R2d: every paragraph gets a unique w14:paraId before anything else; anchors pair with folio blocks by it.
+    // R4j: and every comment paragraph gets a paraId unique in the package: the identity of a comment is that id and nothing else.
+    const bytes = await withCommentParaIds(await withParaIds(original));
+    const utf16 = await utf16Parts(bytes);
+    const reviewer = await FolioDocxReviewer.fromBuffer(toArrayBuffer(await toFolioView(bytes)), { author: ASSISTANT });
+    const model = await parseDocxBuffer(bytes, meta);
+    const session = new FolioEngineSession(model, reviewer, bytes, meta);
+    session.utf16 = utf16;
+    session.opened = { original, withIds: bytes };
+    await session.rebuild(bytes, model);
+    session.saved = session.captureState();
+    return session;
+  }
+
+  get lastGoodBytes(): Uint8Array {
+    return this.good;
+  }
+
+  private captureState(): SavedState {
+    return {
+      docRevision: this.projection.docRevision,
+      mode: this.projection.mode,
+      lastCheckpointAt: this.projection.lastCheckpointAt,
+      changeMeta: new Map(this.changeMeta),
+      commentMeta: new Map(this.commentMeta),
+      resolved: new Map(this.resolved),
+    };
+  }
+
+  /** Re-reads the projection from bytes, keeping the same object (the hub holds a reference to it). */
+  private async rebuild(bytes: Uint8Array, parsed?: DocumentModel): Promise<void> {
+    const model = this.projection;
+    const fresh = parsed ?? await parseDocxBuffer(bytes, {
+      ...this.meta,
+      docRevision: model.docRevision,
+      mode: model.mode,
+      lastCheckpointAt: model.lastCheckpointAt,
+    });
+    if (fresh !== model) {
+      model.blocks = fresh.blocks;
+      model.comments = fresh.comments;
+      model.metadata = fresh.metadata;
+      for (const map of [storyPartsByDocument, passiveWordParts, packageExportParts] as Array<WeakMap<DocumentModel, never>>) {
+        const value = map.get(fresh);
+        if (value === undefined) map.delete(model);
+        else map.set(model, value);
+      }
+    }
+    model.dirtyAnchors = [];
+    model.commentsDirty = false;
+    this.foldReplies();
+    this.applyMetadata();
+    const blocks = this.folioBlocks();
+    const zip = await JSZip.loadAsync(bytes);
+    this.documentXml = decodeXmlBytes(await zip.file('word/document.xml')!.async('uint8array'), false);
+    this.anchorBlocks = pairByParaId(this.documentXml, blocks);
+  }
+
+  /** KOM-03: a reply in a Word/LibreOffice thread is shown under its parent, not as a thread of its own. */
+  private foldReplies(): void {
+    const model = this.projection;
+    const byOoxml = new Map(model.comments.map((thread) => [thread.ooxmlId ?? thread.id.replace(/^c_/, ''), thread]));
+    const drop = new Set<CommentThread>();
+    for (const comment of this.folioComments()) {
+      const parent = byOoxml.get(String(comment.id));
+      if (!parent) continue;
+      parent.resolved = comment.done || undefined;
+      for (const reply of comment.replies) {
+        const thread = byOoxml.get(String(reply.id));
+        if (thread && thread !== parent) {
+          drop.add(thread);
+          parent.replies.push({
+            id: thread.id,
+            ooxmlId: thread.ooxmlId,
+            author: thread.author,
+            initials: thread.initials,
+            date: thread.date,
+            body: thread.body,
+          });
+        } else if (!thread) {
+          parent.replies.push({
+            id: `c_${reply.id}`,
+            ooxmlId: String(reply.id),
+            author: reply.author,
+            initials: reply.author.slice(0, 1),
+            date: reply.date ?? '',
+            body: reply.text,
+          });
+        }
+      }
+    }
+    if (drop.size) model.comments = model.comments.filter((thread) => !drop.has(thread));
+  }
+
+  private applyMetadata(): void {
+    const model = this.projection;
+    const apply = (target: { reason?: string; legalBasis?: string[]; needsVerification?: boolean; detectedCitations?: string[]; verifications?: CitationVerification[] }, meta: ChangeMeta) => {
+      target.reason = meta.reason;
+      target.legalBasis = meta.legalBasis;
+      target.needsVerification = meta.needsVerification;
+      target.detectedCitations = meta.detectedCitations;
+      if (meta.verifications) {
+        target.verifications = normalizeCitationVerifications(meta.verifications);
+        if (target.verifications.length > 0) {
+          target.needsVerification = hasOpenVerificationFlag(target.verifications);
+        }
+      }
+    };
+    for (const para of paragraphsOf(model)) {
+      for (const seg of para.segments) {
+        if (seg.type === 'text' || !seg.changeId) continue;
+        const meta = this.changeMeta.get(seg.changeId);
+        if (meta) apply(seg, meta);
+      }
+      const paraMeta = para.trackedChangeId ? this.changeMeta.get(para.trackedChangeId) : undefined;
+      if (paraMeta) apply(para, paraMeta);
+    }
+    for (const thread of model.comments) {
+      const meta = this.commentMeta.get(thread.id);
+      if (meta) {
+        thread.category = meta.category;
+        if (meta.quote) thread.quote = meta.quote;
+        apply(thread, { reason: '', ...meta });
+      }
+      const resolved = this.resolved.get(thread.id);
+      if (resolved !== undefined) thread.resolved = resolved || undefined;
+      for (const reply of thread.replies) {
+        const replyMeta = meta?.replies?.[reply.id] ?? this.commentMeta.get(reply.id);
+        if (replyMeta) apply(reply, { reason: '', ...replyMeta });
+      }
+    }
+  }
+
+  async snapshot(lawyerAuthor: string): Promise<DocumentSnapshot> {
+    const snap = await editorAdapter.getStructuredSnapshot(this.projection, lawyerAuthor);
+    return {
+      ...snap,
+      trackedChanges: snap.trackedChanges.map((change) => {
+        if (change.resolutionMessage) return change;
+        if (!change.partName || change.partName === 'word/document.xml') return change;
+        return {
+          ...change,
+          resolutionMessage: FOLIO_STORY_RESOLUTION_MESSAGE,
+          unsupportedActions: ['accept', 'reject'],
+          canAcceptOnCleanExport:
+            change.canAcceptOnCleanExport ?? (change.author === 'Asystent' || change.author === lawyerAuthor),
+        };
+      }),
+    };
+  }
+
+  foreignChangeKeys(changeIds: readonly string[]): ForeignChangeKey[] {
+    const keys = foreignChangeKeys(this.projection, changeIds);
+    // R2h (finding 2): a change nested in another one (`nested:<anchor>:w:del:<w:id>:<hash>`) is not a segment of the
+    // projection; its key comes from the id and folio's author of that w:id.
+    const authors = new Map(this.folioChanges().map((change) => [change.id, change.author]));
+    for (const changeId of changeIds) {
+      const match = /^nested:[^:]+:(w:(?:ins|del|moveFrom|moveTo)):(\d+):/.exec(changeId);
+      const author = match && authors.get(Number(match[2]));
+      if (match && author) keys.push({ part: 'word/document.xml', name: match[1], revisionId: match[2], author });
+    }
+    return keys;
+  }
+
+  private block(anchorId: string): { id: string; text: string } | undefined {
+    const id = this.anchorBlocks.get(anchorId);
+    if (!id) return undefined;
+    const block = this.folioBlocks().find((candidate) => candidate.id === id);
+    return block && typeof block.text === 'string' ? { id: block.id, text: block.text } : undefined;
+  }
+
+  private anchorText(anchorId: string): string | undefined {
+    return projectedAnchors(this.projection).find((anchor) => anchor.anchorId === anchorId)?.text;
+  }
+
+  /** folio's text range for an operation; a seam so a test can make it return nothing. */
+  rangeHandle(input: Parameters<typeof createFolioAITextRangeHandle>[0]): ReturnType<typeof createFolioAITextRangeHandle> {
+    return createFolioAITextRangeHandle(input);
+  }
+
+  private changeIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const para of paragraphsOf(this.projection)) {
+      for (const seg of para.segments) if (seg.type !== 'text' && seg.changeId) ids.add(seg.changeId);
+      if (para.trackedChangeId) ids.add(para.trackedChangeId);
+    }
+    return ids;
+  }
+
+  /** A folio reviewer over the package as folio can read it (R7a-2: UTF-16 parts as UTF-8). */
+  private async openReviewer(bytes: Uint8Array, author: string): Promise<FolioDocxReviewer> {
+    return FolioDocxReviewer.fromBuffer(toArrayBuffer(await toFolioView(bytes)), { author });
+  }
+
+  /**
+   * Runs folio operations as `author` (the main reviewer for the assistant, a reviewer opened on the current bytes
+   * for anyone else), saves in memory, checks the scope and re-reads the projection. Returns a refusal sentence or null.
+   */
+  private async commit(
+    author: string,
+    run: (reviewer: FolioDocxReviewer) => string | null,
+    scope: CommitScope,
+  ): Promise<string | null> {
+    const reviewer = author === ASSISTANT
+      ? this.reviewer
+      : await this.openReviewer(this.current, author);
+    const beforeBlocks = new Set(this.blocksOf(reviewer).map((block) => block.id));
+    try {
+      return await this.commitSteps(reviewer, run, scope, beforeBlocks);
+    } catch (error) {
+      // Any failure (folio, the guard, the parser) returns the engine to the last good bytes before it goes on.
+      try {
+        await this.restore(this.good);
+      } catch {
+        // The caller needs the original failure.
+      }
+      throw error;
+    }
+  }
+
+  private async commitSteps(
+    reviewer: FolioDocxReviewer,
+    run: (reviewer: FolioDocxReviewer) => string | null,
+    scope: CommitScope,
+    beforeBlocks: Set<string>,
+  ): Promise<string | null> {
+    const beforeXml = scope.preserves || scope.post ? await documentXml(this.current) : '';
+    const revisionsBefore = FolioEngineSession.revisions(this.changesOf(reviewer), scope.preserves && revisionOffsets(beforeXml), scope.preserves);
+    for (const revision of revisionsBefore) this.revisionIdsSeen.add(revision.id);
+    let refused: string | null;
+    try {
+      refused = run(reviewer);
+    } finally {
+      // R5b-B (nit): also when run throws, nothing read before it is served for the changed reviewer.
+      this.readCache = undefined;
+    }
+    if (refused) {
+      await this.restore(this.current);
+      return refused;
+    }
+    let result = await reviewer.save({ repack: 'refuse' });
+    let repack = false;
+    if (result.type === 'repackRefused') {
+      result = await reviewer.save({ repack: 'allow' });
+      repack = true;
+    }
+    this.readCache = undefined;
+    // A refusal returns to the bytes before this step (not to the last saved file): earlier steps of the same
+    // action (a bulk decision) stay as they are, so what the action reports as done is what the file will hold.
+    if (result.type === 'repackRefused') {
+      await this.restore(this.current);
+      return REPACK_REFUSED;
+    }
+    const saved = await fromFolioView(new Uint8Array(result.buffer), this.utf16);
+    const savedXml = scope.preserves || scope.post ? await documentXml(saved) : '';
+    const blocksAfter = this.blocksOf(reviewer).map((block) => block.id);
+    const shortened: Shortened[] = [];
+    const scopeParagraphs = scope.paragraphs(this.blocksOf(reviewer), beforeBlocks);
+    const stableBytes = await this.stableRevisionBytes(saved, revisionsBefore,
+      FolioEngineSession.revisions(this.changesOf(reviewer), scope.preserves && revisionOffsets(savedXml), scope.preserves),
+      scope.decided && {
+        decided: scope.decided,
+        sameParagraphs: blocksAfter.length === beforeBlocks.size && blocksAfter.every((id) => beforeBlocks.has(id)),
+      },
+      shortened);
+    const bytes = await this.stripSynthesizedTrailingParagraphs(stableBytes, scopeParagraphs, beforeXml || undefined);
+    const violation = await describeScopeViolation(this.current, bytes, {
+      parts: [...scope.parts, 'word/document.xml'],
+      paragraphs: scopeParagraphs,
+      repack,
+    });
+    if (violation) {
+      await this.restore(this.current);
+      return violation;
+    }
+    // R2g: the post-condition is read from the saved bytes with our own parser, whatever folio says about its ids.
+    const broken = scope.post?.(beforeXml, bytes === saved ? savedXml : await documentXml(bytes));
+    if (broken) {
+      await this.restore(this.current);
+      return broken;
+    }
+    this.lastSaveRepacked = repack;
+    if (reviewer !== this.reviewer || bytes !== saved) {
+      this.reviewer = await this.openReviewer(bytes, ASSISTANT);
+    }
+    for (const revision of FolioEngineSession.revisions(this.folioChanges())) this.revisionIdsSeen.add(revision.id);
+    this.current = bytes;
+    this.pending = false;
+    this.recordShortened(shortened);
+    await this.rebuild(bytes);
+    return null;
+  }
+
+  /**
+   * R5b-G (G2): an insertion that kept its w:id and lost text: the record of its proposal (the kinds and texts a later
+   * decision checks, kept in the case file) gets the new text, so the proposal can still be decided, also after reopening.
+   */
+  private recordShortened(shortened: readonly Shortened[]): void {
+    for (const { id, type, before, after } of shortened) {
+      for (const [key, meta] of this.changeMeta) {
+        const ids = meta.proposalChangeIds ?? [key];
+        if (!ids.some((changeId) => /(?:^chg_|:)(\d+)$/.exec(changeId)?.[1] === String(id))) continue;
+        const index = meta.proposalRevisions?.findIndex((revision) => revision.kind === type && revision.text === before) ?? -1;
+        if (index < 0) continue;
+        const proposalRevisions = meta.proposalRevisions!.map((revision, at) => (at === index ? { ...revision, text: after } : revision));
+        this.changeMeta.set(key, { ...meta, proposalRevisions });
+      }
+    }
+  }
+
+  /**
+   * folio's revisions; R2g: with the offset each one has in the view the step keeps (R or A), read from the bytes,
+   * so two identical revisions in one paragraph are told apart by place.
+   */
+  private static revisions(
+    changes: readonly FolioReviewChange[],
+    offsets?: Map<string, { rOffset: number; aOffset: number }> | false,
+    view?: 'R' | 'A',
+  ): RevisionSignature[] {
+    return changes.map(({ id, type, text, blockId, author }) => {
+      const kind = /insert|moveTo/i.test(String(type)) ? 'ins' : /delet|moveFrom/i.test(String(type)) ? 'del' : undefined;
+      const place = offsets && kind ? offsets.get(`${kind}:${id}`) : undefined;
+      const offset = place ? (view === 'A' ? place.aOffset : place.rOffset) : undefined;
+      return { id, type, text, blockId, author, offset };
+    });
+  }
+
+  /**
+   * R2f (item 1): the saved bytes with every revision that was there before the operation under its earlier w:id and
+   * every new one under an id this session never used. The same bytes when folio kept the ids, or when the body has a
+   * revision element folio does not list (then a renamed id could meet it).
+   */
+  private async stableRevisionBytes(
+    saved: Uint8Array,
+    before: RevisionSignature[],
+    after: RevisionSignature[],
+    decision: ShortenedInDecision | undefined,
+    shortened: Shortened[],
+  ): Promise<Uint8Array> {
+    const map = stableRevisionIds(before, after, this.revisionIdsSeen, decision, shortened);
+    if (!map) return saved;
+    const zip = await JSZip.loadAsync(saved);
+    const entry = zip.file('word/document.xml');
+    if (!entry) return saved;
+    const xml = decodeXmlBytes(await entry.async('uint8array'), false);
+    const listed = new Set(after.map((revision) => revision.id));
+    if ([...revisionTagIds(xml)].some((id) => !listed.has(id))) return saved;
+    zip.file('word/document.xml', declaredAsUtf8(renumberRevisions(xml, map)));
+    return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  }
+
+  /**
+   * TC-09: `@stll/folio-core` synthesizes an empty trailing `<w:p/>` in containers whose last flow block is not a
+   * paragraph — specifically `<w:tc>` (via `ensureParaIds` / `withImpliedCellParagraphs`) and `<w:body>` (when a
+   * document ends with `<w:tbl>` before `<w:sectPr>`). When an operation edits another paragraph in `word/document.xml`,
+   * those untouched synthesized empty paragraphs leak into the saved XML and fail `scope-guard`. Strip ONLY those
+   * newly synthesized trailing empty `<w:p>` elements from containers that originally did not end in `<w:p>` and are
+   * outside `scopeParagraphs`, keeping unrelated containers intact without weakening `scope-guard`.
+   */
+  private async stripSynthesizedTrailingParagraphs(
+    candidate: Uint8Array,
+    scopeParagraphs: ReadonlySet<string>,
+    preloadedBeforeXml?: string,
+  ): Promise<Uint8Array> {
+    const beforeXml = preloadedBeforeXml || await documentXml(this.current);
+    const beforeContainers = collectFlowContainersOutsideFallback(beforeXml);
+    const hasMissingTrailingP =
+      (beforeContainers.body !== undefined && lastFlowBlock(beforeContainers.body.children) !== 'paragraph') ||
+      beforeContainers.cells.some((tc) => lastFlowBlock(tc.children) !== 'paragraph');
+    if (!hasMissingTrailingP) return candidate;
+
+    const zip = await JSZip.loadAsync(candidate);
+    const entry = zip.file('word/document.xml');
+    if (!entry) return candidate;
+    const afterXml = decodeXmlBytes(await entry.async('uint8array'), false);
+    const afterContainers = collectFlowContainersOutsideFallback(afterXml);
+
+    const prefixes = w14Prefixes(afterXml);
+    const edits: XmlEdit[] = [];
+    const maybeStripTrailingEmptyP = (beforeContainer: XmlElementSpan, afterContainer: XmlElementSpan): void => {
+      if (lastFlowBlock(beforeContainer.children) === 'paragraph') return;
+      const directChildren = afterContainer.children.filter((child) => child.name !== 'w:sectPr');
+      const lastDirect = directChildren.at(-1);
+      if (!lastDirect || lastDirect.name !== 'w:p') return;
+      if (lastDirect.children.length > 0) return;
+      if (afterXml.slice(lastDirect.openEnd, lastDirect.closeStart).trim() !== '') return;
+      const paraId = w14ParaIdOf(afterXml.slice(lastDirect.start, lastDirect.openEnd), prefixes);
+      if (paraId && scopeParagraphs.has(paraId)) return;
+      edits.push({ span: lastDirect, replacement: '' });
+    };
+
+    if (beforeContainers.body && afterContainers.body) {
+      maybeStripTrailingEmptyP(beforeContainers.body, afterContainers.body);
+    }
+    if (beforeContainers.cells.length === afterContainers.cells.length) {
+      for (let i = 0; i < beforeContainers.cells.length; i += 1) {
+        maybeStripTrailingEmptyP(beforeContainers.cells[i]!, afterContainers.cells[i]!);
+      }
+    }
+    if (edits.length === 0) return candidate;
+    zip.file('word/document.xml', declaredAsUtf8(applyXmlEdits(afterXml, edits)));
+    const patched = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    return fromFolioView(patched, this.utf16);
+  }
+
+  /**
+   * R2g: a tracked proposal (review mode) keeps R and every revision that was there; it only adds revisions. In draft
+   * mode folio writes the edit directly, so neither holds and only the scope and foreign guards apply.
+   */
+  private proposalCheck(): Pick<CommitScope, 'preserves' | 'post'> {
+    if (this.projection.mode === 'draft') return {};
+    return {
+      preserves: 'R',
+      post: (beforeXml, afterXml) => {
+        const mismatch = proposalMismatch(beforeXml, afterXml);
+        if (!mismatch) return null;
+        if (mismatch === 'R') {
+          return 'nie zastosowano: silnik folio zmieniłby przy tej propozycji tekst oryginalny dokumentu (porównano tekst bez nierozstrzygniętych wstawień przed operacją i po niej, odczytany własnym parserem z word/document.xml); dokument się nie zmienił.';
+        }
+        return `nie zastosowano: silnik folio zmieniłby przy tej propozycji istniejącą zmianę (${KIND_PL[mismatch.kind]} „${mismatch.text}”, ${mismatch.author}), np. łącząc ją z nową (porównano rodzaj, autora, tekst i miejsce każdej nierozstrzygniętej zmiany przed operacją i po niej, odczytane własnym parserem z word/document.xml); dokument się nie zmienił — najpierw rozstrzygnij tamtą zmianę.`;
+      },
+    };
+  }
+
+  /** The operation's paragraphs: the given folio blocks plus every block the operation created. */
+  private static touched(ids: readonly string[]) {
+    return (blocks: readonly FolioBlock[], before: Set<string>) => {
+      const set = new Set(ids);
+      for (const block of blocks) if (!before.has(block.id)) set.add(block.id);
+      return set;
+    };
+  }
+
+  private async restore(bytes: Uint8Array): Promise<void> {
+    this.reviewer = await this.openReviewer(bytes, ASSISTANT);
+    this.current = bytes;
+    this.pending = false;
+    await this.rebuild(bytes);
+  }
+
+  private batch(operations: unknown[], mode?: 'tracked-changes') {
+    return {
+      version: 1 as const,
+      operations,
+      mode: mode ?? (this.projection.mode === 'draft' ? 'direct' : 'tracked-changes'),
+      atomic: true,
+      existingRevisions: 'refuse-cross-author' as const,
+    } as never;
+  }
+
+  private static skipped(result: { applied: unknown[]; skipped: Array<{ reason?: string }> }): string | null {
+    if (result.applied.length > 0) return null;
+    const code = result.skipped[0]?.reason ?? 'unknown';
+    if (code === 'existingRevisionConflict') {
+      return 'nie zastosowano: zakres przecina zmianę innego autora albo leży wewnątrz niej (sprawdził silnik folio, opcja refuse-cross-author); dokument się nie zmienił.';
+    }
+    return `nie zastosowano: silnik folio odmówił operacji (kod: ${code}); dokument się nie zmienił.`;
+  }
+
+  /** Change ids of the projection and every revision folio lists (also a paragraph mark, which the projection hides). */
+  private revisionSnapshot(): Set<string> {
+    return new Set([...this.changeIds(), ...this.folioChanges().map((change) => `chg_${change.id}`)]);
+  }
+
+  private recordChangeMeta(before: Set<string>, meta: ChangeMeta): string[] {
+    const added = [...this.changeIds()].filter((id) => !before.has(id));
+    // R2d: the proposal's revisions are recorded with it, also the ones only folio lists (an inserted paragraph's
+    // mark); a decision later resolves exactly this set.
+    const folioOnly = [...this.revisionSnapshot()].filter((id) => !before.has(id) && !added.includes(id));
+    const proposalChangeIds = [...added, ...folioOnly];
+    const ids = new Set(proposalChangeIds.flatMap((id) => this.revisionIds(id)));
+    const proposalRevisions = this.folioChanges()
+      .filter((change) => ids.has(change.id))
+      .map((change) => ({ kind: String(change.type), text: change.text }));
+    const recorded = { ...meta, proposalChangeIds, proposalRevisions };
+    for (const id of added) this.changeMeta.set(id, recorded);
+    this.applyMetadata();
+    return added;
+  }
+
+  /** Folio reports a paragraph mark's enclosing text. Refresh it for marks kept in place by an editor save. */
+  refreshInsertedMarkMetadata(previous: FolioEngineSession, retainedIds: readonly string[]): void {
+    if (retainedIds.length === 0) return;
+    const retained = new Set(retainedIds.map(Number));
+    const markTexts = (session: FolioEngineSession) => new Map(session.folioChanges()
+      .filter((change) => change.type === 'paragraphMarkInserted' && retained.has(change.id))
+      .map((change) => [`chg_${change.id}`, change.text]));
+    const before = markTexts(previous);
+    const after = markTexts(this);
+    for (const [id, meta] of this.changeMeta) {
+      const updated = meta.proposalRevisions?.map((revision) => {
+        if (revision.kind !== 'paragraphMarkInserted') return revision;
+        const matching = meta.proposalChangeIds?.filter((target) => before.get(target) === revision.text && after.has(target));
+        if (matching?.length !== 1) return revision;
+        const text = after.get(matching[0])!;
+        return revision.text === text ? revision : { ...revision, text };
+      });
+      if (updated?.some((revision, index) => revision !== meta.proposalRevisions![index])) {
+        this.changeMeta.set(id, { ...meta, proposalRevisions: updated });
+      }
+    }
+  }
+
+  async proposeEdit(command: ValidatedEditCommand): Promise<ApplyResult> {
+    const block = this.block(command.anchorId);
+    const text = this.anchorText(command.anchorId);
+    const offsets = block && text !== undefined ? mapOffsets(text, block.text) : null;
+    if (!block || !offsets) {
+      return refusal(unpaired(command.anchorId));
+    }
+    const start = offsets[command.matchStart];
+    const end = command.matchEnd > command.matchStart ? offsets[command.matchEnd - 1] + 1 : start;
+    const mismatch = rangeMismatch(command.anchorId, 'oldText', command.oldText, block.text, start, end);
+    if (mismatch) return refusal(mismatch);
+    const before = this.revisionSnapshot();
+    const refused = await this.commit(command.author, (reviewer) => {
+      const range = this.rangeHandle({ blockId: block.id, text: block.text, startOffset: start, endOffset: end });
+      if (!range) return NO_RANGE;
+      return FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+        this.batch([{ id: 'edit', type: 'replaceRange', range, replace: command.newText }]),
+        this.applyOptions(reviewer),
+      ));
+    }, { parts: [], paragraphs: FolioEngineSession.touched([block.id]), ...this.proposalCheck() });
+    if (refused) return refusal(refused);
+    const added = this.recordChangeMeta(before, {
+      reason: command.reason,
+      legalBasis: command.legalBasis,
+      needsVerification: command.needsVerification,
+      detectedCitations: command.detectedCitations,
+      verifications: command.verifications,
+    });
+    this.projection.docRevision += 1;
+    return {
+      status: 'applied',
+      changeId: added[0],
+      relatedChangeIds: added.slice(1),
+      anchorId: command.anchorId,
+      docRevision: this.projection.docRevision,
+      needsVerification: command.needsVerification,
+      detectedCitations: command.detectedCitations,
+      verifications: command.verifications,
+    };
+  }
+
+  /** Style given by name (`Heading1`) mapped to the template's style id (A14); null when the template has none. */
+  private styleIdFor(style: ValidatedInsertParagraphCommand['style']): string | null | undefined {
+    if (style === 'Normal') return undefined;
+    const names: Record<string, string> = { Heading1: 'heading1', Heading2: 'heading2', ListParagraph: 'listparagraph' };
+    const parts = packageExportParts.get(this.projection) ?? [];
+    const stylesXml = [...parts, ...(passiveWordParts.get(this.projection) ?? [])].find((part) => part.file === 'word/styles.xml')?.xml;
+    if (stylesXml) {
+      for (const match of stylesXml.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)) {
+        if (/w:type="(?!paragraph")[^"]+"/.test(match[0])) continue;
+        const name = /<w:name\s+w:val="([^"]+)"/.exec(match[2])?.[1]?.toLowerCase().replace(/\s+/g, '');
+        if (name === names[style] || match[1].toLowerCase() === style.toLowerCase()) return match[1];
+      }
+    }
+    return style;
+  }
+
+  /** The body paragraph right after the table `tbl_N` (folio inserts before it), or null when the table ends the body. */
+  /**
+   * The folio block of the paragraph that stands right after the table `tbl_N` as a direct child of w:body (folio
+   * inserts before it). Undefined when the next body element is not a paragraph (a content control, sectPr, a table).
+   */
+  private blockAfterTable(tableId: string): { id: string; text: string } | undefined {
+    const xml = this.documentXml;
+    const cell = documentParagraphPlaces(xml).find((place) => place.anchorId.startsWith(`${tableId}.`));
+    const body = indexXmlElements(xml).find((e) => e.name === 'w:document')?.children.find((e) => e.name === 'w:body');
+    const children = body?.children ?? [];
+    const at = cell ? children.findIndex((e) => e.name === 'w:tbl' && e.start <= cell.start && cell.start < e.end) : -1;
+    const next = at >= 0 ? children[at + 1] : undefined;
+    const id = next?.name === 'w:p' ? paraIdAt(xml, next.start) : undefined;
+    const block = id ? this.folioBlocks().find((b) => b.id.toUpperCase() === id) : undefined;
+    return block && typeof block.text === 'string' ? { id: block.id, text: block.text } : undefined;
+  }
+
+  async proposeInsertParagraph(command: ValidatedInsertParagraphCommand): Promise<ApplyResult> {
+    const afterTable = /^tbl_\d+$/.test(command.afterAnchorId);
+    const beforeBlock = afterTable ? this.blockAfterTable(command.afterAnchorId) : undefined;
+    if (afterTable && !beforeBlock) {
+      return refusal(`nie zastosowano: bezpośrednio po tabeli ${command.afterAnchorId} nie stoi zwykły akapit treści głównej (sprawdzono element po tabeli w word/document.xml), a silnik folio wstawia nowy akapit tylko przed albo po akapicie; dokument się nie zmienił.`);
+    }
+    const block = beforeBlock ?? this.block(command.afterAnchorId);
+    if (!block) {
+      return refusal(unpaired(command.afterAnchorId));
+    }
+    const before = this.revisionSnapshot();
+    const blocksBefore = new Set(this.folioBlocks().map((b) => b.id));
+    const styleId = this.styleIdFor(command.style);
+    const refused = await this.commit(command.author, (reviewer) => FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+      this.batch([{
+        id: 'insert',
+        type: beforeBlock ? 'insertBeforeBlock' : 'insertAfterBlock',
+        blockId: block.id,
+        text: command.text,
+        lineBreakMode: 'inline',
+        inheritFormatting: true,
+        ...(styleId !== undefined ? { styleId } : {}),
+      }]),
+      { undefinedReferences: 'refuse' },
+    )), {
+      // A style given by name may be missing from the template; folio then adds its definition to styles.xml.
+      parts: styleId !== undefined ? ['word/styles.xml'] : [],
+      paragraphs: FolioEngineSession.touched([block.id]),
+      ...this.proposalCheck(),
+    });
+    if (refused) return refusal(refused);
+    const created = this.folioBlocks().find((b) => !blocksBefore.has(b.id) && b.text === command.text)
+      ?? this.folioBlocks().find((b) => !blocksBefore.has(b.id));
+    const anchorId = created ? [...this.anchorBlocks].find(([, id]) => id === created.id)?.[0] : undefined;
+    const meta = {
+      reason: command.reason,
+      legalBasis: command.legalBasis,
+      needsVerification: command.needsVerification,
+      detectedCitations: command.detectedCitations,
+      verifications: command.verifications,
+    };
+    const added = this.recordChangeMeta(before, meta);
+    this.projection.docRevision += 1;
+    return {
+      status: 'applied',
+      changeId: added[0],
+      relatedChangeIds: added.slice(1),
+      anchorId,
+      docRevision: this.projection.docRevision,
+      needsVerification: command.needsVerification,
+      detectedCitations: command.detectedCitations,
+      verifications: command.verifications,
+    };
+  }
+
+  private folioComment(commentId: string): FolioReviewComment | undefined {
+    const thread = this.projection.comments.find((candidate) => candidate.id === commentId);
+    const ooxml = thread?.ooxmlId ?? commentId.replace(/^c_/, '');
+    return this.folioComments().find((comment) => String(comment.id) === ooxml);
+  }
+
+  async proposeComment(command: ValidatedCommentCommand): Promise<ApplyResult> {
+    const commentMeta = {
+      quote: command.quote,
+      category: command.category,
+      legalBasis: command.legalBasis,
+      needsVerification: command.needsVerification,
+      detectedCitations: command.detectedCitations,
+      verifications: command.verifications,
+    };
+    const idsBefore = new Set(this.folioComments().flatMap((c) => [c.id, ...c.replies.map((r) => r.id)]));
+    if (command.replyToCommentId) {
+      const parent = this.folioComment(command.replyToCommentId);
+      if (!parent) return refusal(`nie zastosowano: w dokumencie nie ma wątku ${command.replyToCommentId} (sprawdzono komentarze silnika folio).`);
+      const parentBlock = parent.blockId ? [parent.blockId] : [];
+      const refused = await this.commit(command.author, (reviewer) => {
+        const target = reviewer.getComments().find((comment) => comment.id === parent.id);
+        const reply = target && reviewer.replyTo(target, { text: command.body, author: command.author, initials: command.author.slice(0, 1) });
+        return reply ? null : `nie zastosowano: silnik folio nie dodał odpowiedzi w wątku ${command.replyToCommentId} (replyTo nie zwrócił odpowiedzi); dokument się nie zmienił.`;
+      }, { parts: COMMENT_PARTS, paragraphs: FolioEngineSession.touched(parentBlock) });
+      if (refused) return refusal(refused);
+      const replyId = this.folioComments().flatMap((c) => c.replies.map((r) => r.id)).find((id) => !idsBefore.has(id));
+      const threadId = this.projection.comments.find((thread) => thread.ooxmlId === String(parent.id))?.id ?? `c_${parent.id}`;
+      const parentMeta = this.commentMeta.get(threadId);
+      if (replyId !== undefined) {
+        const replyMeta = { legalBasis: command.legalBasis, needsVerification: command.needsVerification, detectedCitations: command.detectedCitations, verifications: command.verifications };
+        this.commentMeta.set(`c_${replyId}`, { ...commentMeta, replies: undefined });
+        if (parentMeta) parentMeta.replies = { ...(parentMeta.replies ?? {}), [`c_${replyId}`]: replyMeta };
+      }
+      this.applyMetadata();
+      this.projection.docRevision += 1;
+      return {
+        status: 'applied',
+        commentId: replyId !== undefined ? `c_${replyId}` : undefined,
+        anchorId: command.anchorId,
+        docRevision: this.projection.docRevision,
+        needsVerification: command.needsVerification,
+        detectedCitations: command.detectedCitations,
+        verifications: command.verifications,
+      };
+    }
+    const block = this.block(command.anchorId);
+    const text = this.anchorText(command.anchorId);
+    const at = text?.indexOf(command.quote) ?? -1;
+    const offsets = block && text !== undefined && at >= 0 ? mapOffsets(text, block.text) : null;
+    if (!block || !offsets) {
+      return refusal(unpaired(command.anchorId));
+    }
+    const start = offsets[at];
+    const end = command.quote.length ? offsets[at + command.quote.length - 1] + 1 : start;
+    const mismatch = rangeMismatch(command.anchorId, 'quote', command.quote, block.text, start, end);
+    if (mismatch) return refusal(mismatch);
+    const refused = await this.commit(command.author, (reviewer) => {
+      const range = this.rangeHandle({ blockId: block.id, text: block.text, startOffset: start, endOffset: end });
+      if (!range) return NO_RANGE;
+      return FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+        this.batch([{ id: 'comment', type: 'commentOnRange', range, comment: { text: command.body } }], 'tracked-changes'),
+        { undefinedReferences: 'refuse' },
+      ));
+    }, { parts: COMMENT_PARTS, paragraphs: FolioEngineSession.touched([block.id]) });
+    if (refused) return refusal(refused);
+    const created = this.folioComments().find((comment) => !idsBefore.has(comment.id));
+    const commentId = created ? `c_${created.id}` : undefined;
+    if (commentId) this.commentMeta.set(commentId, commentMeta);
+    this.applyMetadata();
+    this.projection.docRevision += 1;
+    return {
+      status: 'applied',
+      commentId,
+      anchorId: command.anchorId,
+      docRevision: this.projection.docRevision,
+      needsVerification: command.needsVerification,
+      detectedCitations: command.detectedCitations,
+      verifications: command.verifications,
+    };
+  }
+
+  /** w:ids behind one change of the projection (a replacement is a deletion and an insertion). */
+  private revisionIds(changeId: string): number[] {
+    const ids = new Set<number>();
+    for (const para of paragraphsOf(this.projection)) {
+      for (const seg of para.segments) {
+        if (seg.changeId === changeId && seg.ooxmlId && /^\d+$/.test(seg.ooxmlId)) ids.add(Number(seg.ooxmlId));
+      }
+      if (para.trackedChangeId === changeId) {
+        const id = /^chg_(\d+)$/.exec(changeId)?.[1];
+        if (id) ids.add(Number(id));
+      }
+    }
+    if (ids.size === 0) {
+      // R2h: a paragraph mark's change is listed by its element (`part:word/document.xml:w:del:5`); its w:id is the number.
+      // A change nested in another one is listed as `nested:<anchor>:w:del:<w:id>:<hash>`.
+      const id = /^chg_(\d+)$/.exec(changeId)?.[1]
+        ?? /^part:word\/document\.xml:w:(?:ins|del|moveFrom|moveTo):(\d+)$/.exec(changeId)?.[1]
+        ?? /^nested:[^:]+:w:(?:ins|del|moveFrom|moveTo):(\d+):/.exec(changeId)?.[1];
+      if (id) ids.add(Number(id));
+    }
+    return [...ids];
+  }
+
+  /**
+   * The changes one proposal made, as recorded when it was made (`proposalChangeIds`), limited to the ones still in
+   * the document. A change without that record (foreign, or from an older case file) stands alone.
+   */
+  private operationGroup(changeId: string): string[] {
+    const recorded = this.changeMeta.get(changeId)?.proposalChangeIds;
+    if (!recorded) return [changeId];
+    const live = this.revisionSnapshot();
+    return [changeId, ...recorded.filter((id) => id !== changeId && live.has(id))];
+  }
+
+  /**
+   * R-WC6: when Word or WordCraft places a comment/bookmark marker inside a tracked insertion or deletion, OOXML
+   * splits it into adjacent `<w:ins>` / `<w:del>` elements with distinct `w:id`s, while folio coalesces them into a
+   * single `FolioReviewChange` under the first `w:id`. In a bulk decision where every coalesced `w:id` is explicitly
+   * authorized (`allowedIds`), collect those contiguous unlisted `w:id`s when their joined text matches `change.text`.
+   */
+  private coalescedRevisions(
+    change: FolioReviewChange,
+    known: ReadonlyMap<number, FolioReviewChange>,
+    allowedIds: ReadonlySet<number>,
+  ): { ids: number[]; changeIds: string[] } {
+    const segKind = /insert|moveTo/i.test(String(change.type)) ? 'ins' : /delet|moveFrom/i.test(String(change.type)) ? 'del' : undefined;
+    if (!segKind || !change.blockId || typeof change.text !== 'string') return { ids: [], changeIds: [] };
+    const para = paragraphsOf(this.projection).find((p) => this.anchorBlocks.get(p.anchorId) === change.blockId);
+    if (!para) return { ids: [], changeIds: [] };
+    const anchorIdx = para.segments.findIndex((seg) => seg.type === segKind && seg.ooxmlId === String(change.id));
+    if (anchorIdx < 0) return { ids: [], changeIds: [] };
+    const isInlineMarker = (seg: TextSegment) => seg.type === 'text' && seg.text === '' && Boolean(seg.rawInlineXml);
+    const isCoalescable = (seg: TextSegment) =>
+      seg.type === segKind
+      && seg.author === change.author
+      && Boolean(seg.ooxmlId && /^\d+$/.test(seg.ooxmlId))
+      && (Number(seg.ooxmlId) === change.id || (!known.has(Number(seg.ooxmlId)) && allowedIds.has(Number(seg.ooxmlId))));
+    let lo = anchorIdx;
+    for (let i = anchorIdx - 1; i >= 0; i -= 1) {
+      const seg = para.segments[i]!;
+      if (isInlineMarker(seg)) continue;
+      if (isCoalescable(seg)) lo = i;
+      else break;
+    }
+    let hi = anchorIdx;
+    for (let i = anchorIdx + 1; i < para.segments.length; i += 1) {
+      const seg = para.segments[i]!;
+      if (isInlineMarker(seg)) continue;
+      if (isCoalescable(seg)) hi = i;
+      else break;
+    }
+    const matched = para.segments.slice(lo, hi + 1).filter(isCoalescable);
+    if (matched.map((seg) => seg.text).join('') !== change.text) return { ids: [], changeIds: [] };
+    const ids = [...new Set(matched.map((seg) => Number(seg.ooxmlId!)).filter((id) => id !== change.id))];
+    const changeIds = [...new Set(matched.map((seg) => seg.changeId).filter((id): id is string => Boolean(id)))];
+    return { ids, changeIds };
+  }
+
+  /**
+   * What deciding one listed change means: its proposal's group, the XML w:ids behind it, the ones folio lists, and the
+   * paragraphs the decision may touch. A sentence when it cannot be decided here.
+   */
+  private planDecision(changeId: string, allowedCoalescedIds?: ReadonlySet<number>): DecisionPlan | string {
+    const group = [...this.operationGroup(changeId)];
+    const ids = [...new Set(group.flatMap((id) => this.revisionIds(id)))];
+    const known = new Map(this.folioChanges().map((change) => [change.id, change]));
+    const targets = ids.filter((id) => known.has(id));
+    if (targets.length === 0 && changeId.startsWith('part:')) {
+      // R4g D4: a change in a header, footer or footnote is listed (with its part) but this engine decides only changes of the main text.
+      return `nie zastosowano: zmiana ${changeId} leży w nagłówku, stopce lub przypisie, a silnik folio rozstrzyga takie zmiany tylko w Wordzie (sprawdzono, czy zmiana jest na liście zmian treści głównej); decyzji nie zapisano.`;
+    }
+    if (targets.length === 0) {
+      return `nie zastosowano: zmiany ${changeId} nie ma na liście zmian, które silnik folio rozstrzyga pojedynczo (sprawdzono w:id ${ids.join(', ')} w getChanges()); decyzji nie zapisano.`;
+    }
+    // R2f (item 1): never resolve a revision that is not one the proposal recorded (kind and text).
+    const recordedRevisions = this.changeMeta.get(changeId)?.proposalRevisions;
+    if (recordedRevisions) {
+      const left = recordedRevisions.map((revision) => `${revision.kind}\0${revision.text}`);
+      for (const id of targets) {
+        const change = known.get(id)!;
+        const index = left.indexOf(`${change.type}\0${change.text}`);
+        if (index < 0) {
+          return `nie zastosowano: w:id ${id} należy teraz do innej rewizji (${change.type} „${change.text}”) niż te, które zapisano przy propozycji ${changeId} (sprawdzono rodzaj i tekst każdej rewizji z zapisem propozycji); decyzji nie zapisano.`;
+        }
+        left.splice(index, 1);
+      }
+    }
+    if (allowedCoalescedIds && allowedCoalescedIds.size > 0) {
+      for (const id of targets) {
+        const coalesced = this.coalescedRevisions(known.get(id)!, known, allowedCoalescedIds);
+        for (const extraId of coalesced.ids) if (!ids.includes(extraId)) ids.push(extraId);
+        for (const extraChangeId of coalesced.changeIds) if (!group.includes(extraChangeId)) group.push(extraChangeId);
+      }
+    }
+    const blocks = [...new Set(targets.map((id) => known.get(id)!.blockId).filter((id): id is string => Boolean(id)))];
+    // R2h (finding 1): deciding a paragraph mark joins its paragraph with the next one, so that one is in scope too.
+    const order = this.folioBlocks().map((block) => block.id);
+    for (const id of targets) {
+      const change = known.get(id)!;
+      if (!/^paragraphMark/.test(String(change.type)) || !change.blockId) continue;
+      const next = order[order.indexOf(change.blockId) + 1];
+      if (next && order.indexOf(change.blockId) >= 0) blocks.push(next);
+    }
+    return { changeId, group, ids, targets, blocks };
+  }
+
+  /**
+   * Decides the planned changes in ONE folio step: one save, one scope guard over all their paragraphs, one
+   * post-condition that the document is the one before with exactly all their w:ids decided (R5b: a bulk decision is
+   * one step instead of one per change; deciding a set at once and one by one give the same document).
+   */
+  private commitDecisions(plans: readonly DecisionPlan[], action: 'accept' | 'reject'): Promise<string | null> {
+    const ids = [...new Set(plans.flatMap((plan) => plan.ids))];
+    const label = plans.map((plan) => plan.changeId).join(', ');
+    return this.commit(ASSISTANT, (reviewer) => {
+      const all = plans.flatMap((plan) => plan.targets);
+      // A single decision goes through folio's public acceptChange / rejectChange; a bulk one is resolved together.
+      const together = plans.length > 1 && resolveTogether(reviewer, all, action);
+      if (typeof together === 'string') return together;
+      const pending = together ? new Set(reviewer.getChanges().map((change) => change.id)) : undefined;
+      for (const plan of plans) {
+        for (const id of plan.targets) {
+          if (pending && !pending.has(id)) continue;
+          const ok = action === 'accept' ? reviewer.acceptChange(id) : reviewer.rejectChange(id);
+          if (!ok && reviewer.getChanges().some((change) => change.id === id)) {
+            return `nie zastosowano: silnik folio nie ${action === 'accept' ? 'przyjął' : 'odrzucił'} zmiany ${plan.changeId} (w:id ${id} nadal jest na liście getChanges()); decyzji nie zapisano.`;
+          }
+        }
+      }
+      return null;
+    }, {
+      parts: [],
+      paragraphs: FolioEngineSession.touched([...new Set(plans.flatMap((plan) => plan.blocks))]),
+      preserves: action === 'accept' ? 'A' : 'R',
+      decided: new Set(ids),
+      post: (beforeXml, afterXml) => {
+        const mismatch = decisionMismatch(beforeXml, afterXml, new Set(ids), action); // the group's XML ids: folio may list one change for several w:del
+        if (!mismatch) return null;
+        const what = mismatch === 'R' ? 'tekst oryginalny (bez nierozstrzygniętych wstawień, z tekstem usuniętym)'
+          : mismatch === 'A' ? 'tekst po przyjęciu wszystkich zmian'
+          : 'zbiór pozostałych nierozstrzygniętych zmian (rodzaj, autor, tekst, miejsce)';
+        return `nie zastosowano: po ${action === 'accept' ? 'przyjęciu' : 'odrzuceniu'} ${plans.length === 1 ? 'zmiany' : 'zmian'} ${label} ${what} nie zgadzałby się z dokumentem sprzed decyzji, w którym rozstrzygnięto dokładnie w:id ${ids.join(', ')} (oba odczytano własnym parserem z word/document.xml); przywrócono stan sprzed decyzji i decyzji nie zapisano.`;
+      },
+    });
+  }
+
+  private async decide(
+    changeId: string,
+    action: 'accept' | 'reject',
+    lawyerAuthor: string,
+    allowedCoalescedIds?: ReadonlySet<number>,
+  ): Promise<ApplyResult> {
+    void lawyerAuthor;
+    const plan = this.planDecision(changeId, allowedCoalescedIds);
+    if (typeof plan === 'string') return refusal(plan);
+    const refused = await this.commitDecisions([plan], action);
+    if (refused) return refusal(refused);
+    for (const id of plan.group) this.changeMeta.delete(id);
+    this.projection.docRevision += 1;
+    return { status: 'applied', changeId, relatedChangeIds: plan.group.slice(1), docRevision: this.projection.docRevision };
+  }
+
+  acceptChange(changeId: string, lawyerAuthor: string): Promise<ApplyResult> {
+    return this.decide(changeId, 'accept', lawyerAuthor);
+  }
+
+  rejectChange(changeId: string, lawyerAuthor: string): Promise<ApplyResult> {
+    return this.decide(changeId, 'reject', lawyerAuthor);
+  }
+
+  async resolveChangesByAuthor(
+    action: 'accept' | 'reject',
+    onlyAuthor: string | undefined,
+    listedChanges: readonly TrackedChangeSummary[],
+    lawyerAuthor: string,
+  ): Promise<ResolveByAuthorOutcome> {
+    const targets = onlyAuthor ? listedChanges.filter((change) => change.author === onlyAuthor) : listedChanges;
+    const flaggedChangeIds = action === 'accept'
+      ? [...new Set(targets.filter((change) => change.needsVerification).map(({ changeId }) => changeId))]
+      : [];
+    if (flaggedChangeIds.length > 0) return { targets, changeIds: [], flaggedChangeIds };
+    // R2h (finding 4): a listed change counts as resolved when every w:id behind it left folio's list of changes, so
+    // one listed under two names (chg_1 in a proposal's group, part:…:w:ins:1 in the list) is counted once and right.
+    const idsOf = new Map(targets.map(({ changeId }) => [changeId, this.revisionIds(changeId)]));
+    const allowedTargetIds = new Set(targets.flatMap(({ changeId }) => idsOf.get(changeId)!));
+    const open = () => new Set(this.folioChanges().map((change) => change.id));
+    // R5b-H: the revisions open before this bulk decision, by w:id (kind and author kept to attribute survivors).
+    const openBefore = new Map(this.folioChanges().map((change) => [change.id, change]));
+    const resolvedGroupIds = new Set<string>();
+    // R5b: first every change that can be planned, in one step. When that step is refused (a nested change that only
+    // resolves after its outer one, a guard), nothing of it stays and the changes are decided one by one below.
+    const plans: DecisionPlan[] = [];
+    const planned = new Set<number>();
+    const live = open();
+    for (const { changeId } of targets) {
+      if (!idsOf.get(changeId)!.some((id) => live.has(id))) continue;
+      const plan = this.planDecision(changeId, allowedTargetIds);
+      if (typeof plan === 'string' || plan.targets.some((id) => planned.has(id))) continue;
+      for (const id of plan.targets) planned.add(id);
+      plans.push(plan);
+    }
+    const batchable = plans.length > 1 || plans.some((plan) => plan.ids.length > plan.targets.length);
+    if (batchable && !await this.commitDecisions(plans, action)) {
+      for (const plan of plans) {
+        for (const id of plan.group) {
+          this.changeMeta.delete(id);
+          resolvedGroupIds.add(id);
+        }
+        this.projection.docRevision += 1;
+      }
+    }
+    // R2h (finding 2): a change nested in another one may be decidable only after the outer one; passes repeat while
+    // one of them resolves something.
+    for (let progress = true; progress;) {
+      progress = false;
+      for (const { changeId } of targets) {
+        const live = open();
+        if (!idsOf.get(changeId)!.some((id) => live.has(id))) continue;
+        const result = await this.decide(changeId, action, lawyerAuthor, allowedTargetIds);
+        if (result.status === 'applied') {
+          progress = true;
+          resolvedGroupIds.add(changeId);
+          for (const rel of result.relatedChangeIds ?? []) resolvedGroupIds.add(rel);
+        }
+      }
+    }
+    const left = open();
+    const leftProjection = this.changeIds();
+    const remainingXmlIds = revisionTagIds(await documentXml(this.current));
+    // R5b-H: a revision open now that was not open before is one that survived under a new w:id (folio renumbers, e.g.
+    // after a paragraph join). A target whose old w:ids left the list counts as resolved only when no survivor can be
+    // it: a survivor of the same kind and author as one of its revisions could be. Under-reporting is safe, a change
+    // reported as decided that is still in the file is not.
+    const kindOf = (type: unknown) => (/insert|moveTo/i.test(String(type)) ? 'ins' : /delet|moveFrom/i.test(String(type)) ? 'del' : String(type));
+    const survivors = this.folioChanges().filter((change) => !openBefore.has(change.id));
+    const couldBe = (ids: readonly number[]) => survivors.some((survivor) => ids.some((id) => {
+      const was = openBefore.get(id);
+      return was !== undefined && kindOf(was.type) === kindOf(survivor.type) && was.author === survivor.author;
+    }));
+    const changeIds = targets
+      .filter(({ changeId }) => {
+        const targetIds = idsOf.get(changeId)!;
+        if (targetIds.length === 0) return false;
+        if (leftProjection.has(changeId)) return false;
+        if (!targetIds.every((id) => !left.has(id) && !remainingXmlIds.has(id))) return false;
+        // R-WC6: a revision folio never listed separately (e.g. coalesced into an adjacent mark) must only
+        // count as resolved when an applied decision actually resolved it, never merely by absence from `left`.
+        if (!targetIds.some((id) => openBefore.has(id)) && !resolvedGroupIds.has(changeId)) return false;
+        return !couldBe(targetIds);
+      })
+      .map(({ changeId }) => changeId);
+    return { targets, changeIds, flaggedChangeIds };
+  }
+
+  applyManualEdit(anchorId: string, newText: string, author: string): ApplyResult {
+    void anchorId; void author;
+    const illegal = findXmlIllegalCharacter(newText);
+    if (illegal) return refusal(xmlIllegalCharacterMessage('newText', illegal));
+    return refusal('nie zastosowano: ręczna edycja akapitu nie jest jeszcze dostępna w silniku folio; dokument się nie zmienił.');
+  }
+
+  /**
+   * R5b-1: the same rules and the same segments as the old engine (`typographyUpdates`). In draft mode the plain text is
+   * rewritten directly (small replacements, no tracking), in one step. An insertion of the assistant is rewritten as a
+   * tracked change of the assistant: folio removes the old insertion and inserts its new text, one step per insertion,
+   * and a post-condition read from the saved bytes checks that nothing else changed. The proposal's record (reason, the
+   * set a decision resolves) moves to the new insertion. A refusal returns to the bytes before the whole typography.
+   */
+  async applyTypography(scope: TypographyScope): Promise<TypographyApplyResult> {
+    const model = this.projection;
+    const done = (status: 'applied' | 'rejected', updatedSegments: number, reason?: string): TypographyApplyResult =>
+      ({ status, ...(reason ? { reason } : {}), updatedSegments, docRevision: model.docRevision });
+    if (scope === 'full_clean_no_track_changes' && model.mode === 'review') return done('rejected', 0, TYPOGRAPHY_REVIEW_LOCK);
+    const initial = typographyUpdates(model, scope);
+    const blocker = initial.find(({ para }) => para.paragraphRewriteBlocker)?.para.paragraphRewriteBlocker;
+    if (blocker) return done('rejected', 0, blocker);
+    if (initial.length === 0) return done('applied', 0);
+    const start = this.current;
+    const startMeta = new Map(this.changeMeta);
+    const refuse = async (reason: string) => {
+      if (this.current !== start) await this.restore(start);
+      this.changeMeta = startMeta;
+      this.applyMetadata();
+      return done('rejected', 0, reason);
+    };
+    const plain = initial.filter(({ segment }) => segment.type === 'text');
+    if (plain.length > 0) {
+      const refused = await this.typographyPlain(plain);
+      if (refused) return refuse(refused);
+    }
+    for (let step = 0; ; step++) {
+      const next = typographyUpdates(this.projection, scope).find(({ segment }) => segment.type === 'ins');
+      if (!next) break;
+      if (step >= initial.length) {
+        return refuse('nie zastosowano: po zmianie typografii wstawka Asystenta nadal ma tekst do zmiany (sprawdzono reguły typografii jeszcze raz na tekście po zapisie); przywrócono stan sprzed typografii.');
+      }
+      const refused = await this.typographyInsertion(next);
+      if (refused) return refuse(refused);
+    }
+    model.docRevision += 1;
+    return done('applied', initial.length);
+  }
+
+  /** Where a segment of the projection stands in folio's block: the block, and folio's offsets of [start, end). */
+  private segmentPlace(para: ParagraphBlock, segment: TextSegment): { block: { id: string; text: string }; offsets: number[]; start: number; end: number } | string {
+    const block = this.block(para.anchorId);
+    const text = getNormalizedParagraphText(para);
+    const offsets = block ? mapOffsets(text, block.text) : null;
+    if (!block || !offsets) return unpaired(para.anchorId);
+    let start = 0;
+    for (const seg of para.segments) {
+      if (seg === segment) return { block, offsets, start, end: start + seg.text.length };
+      if (seg.type !== 'del') start += seg.text.length;
+    }
+    return unpaired(para.anchorId);
+  }
+
+  /** folio's [from, to) for the projection's [start, end), or null when folio has text between (a note marker, a tab). */
+  private static folioRange(offsets: readonly number[], start: number, end: number): [number, number] | null {
+    if (end <= start) return null;
+    const from = offsets[start];
+    const to = offsets[end - 1] + 1;
+    return to - from === end - start ? [from, to] : null;
+  }
+
+  private static typographyRefusal(anchorId: string): string {
+    return `nie zastosowano: w akapicie ${anchorId} tekst do zmiany przez typografię nie leży w silniku folio w jednym ciągu (między znakami stoi znacznik przypisu, tabulator albo inny element; porównano tekst akapitu z tekstem bloku folio); przywrócono stan sprzed typografii.`;
+  }
+
+  /** Draft mode: the plain text of every paragraph as small direct replacements, right to left, in one step. */
+  private async typographyPlain(updates: readonly TypographyUpdate[]): Promise<string | null> {
+    const edits = new Map<string, { text: string; hunks: Array<{ from: number; to: number; text: string }> }>();
+    for (const { para, segment, text } of updates) {
+      const place = this.segmentPlace(para, segment);
+      if (typeof place === 'string') return place;
+      const entry = edits.get(place.block.id) ?? { text: place.block.text, hunks: [] };
+      edits.set(place.block.id, entry);
+      for (const hunk of textHunks(segment.text, text)) {
+        // folio has no empty range: an insertion takes the character before it (or after it) along.
+        let { start, end, text: replace } = hunk;
+        if (start === end && start > 0) replace = segment.text[--start] + replace;
+        else if (start === end) replace += segment.text[end++];
+        const range = FolioEngineSession.folioRange(place.offsets, place.start + start, place.start + end);
+        if (!range) return FolioEngineSession.typographyRefusal(para.anchorId);
+        entry.hunks.push({ from: range[0], to: range[1], text: replace });
+      }
+    }
+    return this.commit(ASSISTANT, (reviewer) => {
+      for (const [blockId, entry] of edits) {
+        let text = entry.text;
+        for (const hunk of [...entry.hunks].sort((a, b) => b.from - a.from)) {
+          const range = this.rangeHandle({ blockId, text, startOffset: hunk.from, endOffset: hunk.to });
+          if (!range) return NO_RANGE;
+          const refused = FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+            this.batch([{ id: 'typography', type: 'replaceRange', range, replace: hunk.text }]),
+            { undefinedReferences: 'refuse', wordDiff: { granularity: 'character' } },
+          ));
+          if (refused) return refused;
+          text = text.slice(0, hunk.from) + hunk.text + text.slice(hunk.to);
+        }
+      }
+      return null;
+    }, { parts: [], paragraphs: FolioEngineSession.touched([...edits.keys()]) });
+  }
+
+  /**
+   * One insertion of the assistant rewritten as a tracked change: folio removes it (an author's own insertion goes
+   * away without a trace) and inserts the new text next to a plain neighbouring character, so it is one insertion again.
+   * Without such a neighbour the insertion is changed in place by small replacements (it may become several pieces;
+   * each joins the proposal's record).
+   */
+  private async typographyInsertion({ para, segment, text }: TypographyUpdate): Promise<string | null> {
+    const place = this.segmentPlace(para, segment);
+    if (typeof place === 'string') return place;
+    const id = segment.ooxmlId && /^\d+$/.test(segment.ooxmlId) ? Number(segment.ooxmlId) : undefined;
+    const range = FolioEngineSession.folioRange(place.offsets, place.start, place.end);
+    if (id === undefined || !range) return FolioEngineSession.typographyRefusal(para.anchorId);
+    const mismatch = rangeMismatch(para.anchorId, 'oldText', segment.text, place.block.text, range[0], range[1]);
+    if (mismatch) return mismatch;
+    // R5b-C: folio's replaceRange does not keep a comment boundary that stands inside the insertion or right at it
+    // (it puts the new text on the other side of the marker), so such an insertion is not rewritten at all. Another
+    // author's comment counts as foreign here, the lawyer's too: refusing is allowed, a changed range is not.
+    const elements = collectForeignElements(await readForeignPackageParts(this.current), new Set([ASSISTANT]));
+    if (foreignBoundaryAtOwnInsertion(elements, 'word/document.xml', String(id))) {
+      return `nie zastosowano: w akapicie ${para.anchorId} granica komentarza stoi we wstawce Asystenta albo tuż przy niej (sprawdzono znaczniki zakresu komentarza obok tekstu wstawki); zmiana typografii tej wstawki zmieniłaby tekst objęty komentarzem, więc jej nie zastosowano. Popraw typografię w Wordzie albo najpierw rozstrzygnij komentarz; przywrócono stan sprzed typografii.`;
+    }
+    const owner = (at: number) => {
+      let offset = 0;
+      for (const seg of para.segments) {
+        if (seg.type === 'del') continue;
+        if (at < offset + seg.text.length) return seg;
+        offset += seg.text.length;
+      }
+      return undefined;
+    };
+    const plainAt = (at: number) => {
+      const seg = owner(at);
+      return Boolean(seg && seg.type === 'text' && !seg.rawInlineXml && !seg.changeId);
+    };
+    // folio's character diff pairs the neighbour with an equal character of the new text; when it pairs it with the
+    // wrong one, the post-condition refuses that step and the next way is tried.
+    const ways: Array<'after' | 'before' | 'pieces'> = [];
+    // R5b-B1: 'after' and 'before' remove the insertion and insert it again next to a neighbour; folio then puts a
+    // comment boundary that stood at the insertion (or inside it) on the remaining text, so the comment would cover
+    // other text. In a paragraph with a comment range the insertion is only changed in place.
+    const movable = !(await this.commentRangeAround(id));
+    if (movable && place.end < place.offsets.length - 1 && plainAt(place.end) && place.offsets[place.end] === range[1]) ways.push('after');
+    if (movable && place.start > 0 && plainAt(place.start - 1) && place.offsets[place.start - 1] === range[0] - 1) ways.push('before');
+    ways.push('pieces');
+    const blockId = place.block.id;
+    const old = this.folioChanges().find((change) => change.id === id);
+    const snapshotBefore = this.revisionSnapshot();
+    const replace = (reviewer: FolioDocxReviewer, blockText: string, from: number, to: number, replacement: string) => {
+      const handle = this.rangeHandle({ blockId, text: blockText, startOffset: from, endOffset: to });
+      if (!handle) return NO_RANGE;
+      return FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+        this.batch([{ id: 'typography', type: 'replaceRange', range: handle, replace: replacement }], 'tracked-changes'),
+        { undefinedReferences: 'refuse', wordDiff: { granularity: 'character' } },
+      ));
+    };
+    let refused: string | null = null;
+    for (const way of ways) {
+      refused = await this.commit(ASSISTANT, (reviewer) => {
+        const blockText = place.block.text;
+        if (way !== 'pieces') {
+          const removed = replace(reviewer, blockText, range[0], range[1], '');
+          if (removed) return removed;
+          const rest = blockText.slice(0, range[0]) + blockText.slice(range[1]);
+          return way === 'before'
+            ? replace(reviewer, rest, range[0] - 1, range[0], rest[range[0] - 1] + text)
+            : replace(reviewer, rest, range[0], range[0] + 1, text + rest[range[0]]);
+        }
+        let current = blockText;
+        for (const hunk of textHunks(segment.text, text).reverse()) {
+          let { start, end, text: replacement } = hunk;
+          if (start === end && start > 0) replacement = segment.text[--start] + replacement;
+          else if (start === end) replacement += segment.text[end++];
+          const from = range[0] + start;
+          const to = range[0] + end;
+          const failed = replace(reviewer, current, from, to, replacement);
+          if (failed) return failed;
+          current = current.slice(0, from) + replacement + current.slice(to);
+        }
+        return null;
+      }, {
+        parts: [],
+        paragraphs: FolioEngineSession.touched([blockId]),
+        preserves: 'R',
+        post: (beforeXml, afterXml) => {
+          const mismatch = rewriteMismatch(beforeXml, afterXml, new Set([id]), text, ASSISTANT);
+          if (!mismatch) return null;
+          const what = mismatch === 'R' ? 'tekst oryginalny dokumentu'
+            : mismatch === 'A' ? 'tekst po przyjęciu wszystkich zmian (inny niż wstawka z nową typografią)'
+            : mismatch === 'others' ? 'inna nierozstrzygnięta zmiana (rodzaj, autor, tekst, miejsce)'
+            : 'nowa zmiana nie jest samą wstawką Asystenta z tekstem po typografii';
+          return `nie zastosowano: silnik folio zmieniłby przy typografii ${what} w akapicie ${para.anchorId} (porównano dokument przed i po, odczytany własnym parserem z word/document.xml); przywrócono stan sprzed typografii.`;
+        },
+      });
+      if (!refused) break;
+    }
+    if (refused) return refused;
+    this.moveProposalRecord(snapshotBefore, old ? [{ kind: String(old.type), text: old.text }] : []);
+    return null;
+  }
+
+  /** R5b-B1: whether the paragraph that holds the insertion w:id `id` has a comment range marker. */
+  private async commentRangeAround(id: number): Promise<boolean> {
+    const xml = await documentXml(this.current);
+    const at = xml.search(new RegExp(`<w:ins\\b[^>]*\\bw:id="${id}"`));
+    if (at < 0) return true;
+    const open = Math.max(xml.lastIndexOf('<w:p>', at), xml.lastIndexOf('<w:p ', at));
+    const close = xml.indexOf('</w:p>', at);
+    return /<w:comment(?:RangeStart|RangeEnd)\b/.test(xml.slice(Math.max(open, 0), close < 0 ? xml.length : close));
+  }
+
+  /**
+   * After a rewrite: the changes that left the document hand their place in every proposal's record to the changes
+   * that came in, so the reason stays and a decision on the proposal still resolves all of it.
+   */
+  private moveProposalRecord(before: Set<string>, removedRevisions: ReadonlyArray<{ kind: string; text: string }>): void {
+    const after = this.revisionSnapshot();
+    const removed = [...before].filter((id) => !after.has(id));
+    const added = [...after].filter((id) => !before.has(id));
+    const addedInProjection = [...this.changeIds()].filter((id) => !before.has(id));
+    const addedIds = new Set(added.flatMap((id) => this.revisionIds(id)));
+    const addedRevisions = this.folioChanges()
+      .filter((change) => addedIds.has(change.id))
+      .map((change) => ({ kind: String(change.type), text: change.text }));
+    for (const [key, meta] of [...this.changeMeta]) {
+      const group = meta.proposalChangeIds ?? [key];
+      if (!removed.includes(key) && !group.some((id) => removed.includes(id))) continue;
+      let revisions = meta.proposalRevisions;
+      if (revisions) {
+        revisions = [...revisions];
+        for (const gone of removedRevisions) {
+          const index = revisions.findIndex((revision) => revision.kind === gone.kind && revision.text === gone.text);
+          if (index >= 0) revisions.splice(index, 1);
+        }
+        revisions.push(...addedRevisions);
+      }
+      const updated = {
+        ...meta,
+        proposalChangeIds: [...group.filter((id) => !removed.includes(id)), ...added],
+        ...(revisions ? { proposalRevisions: revisions } : {}),
+      };
+      if (removed.includes(key)) {
+        this.changeMeta.delete(key);
+        for (const id of addedInProjection) this.changeMeta.set(id, updated);
+      } else {
+        this.changeMeta.set(key, updated);
+      }
+    }
+    this.applyMetadata();
+  }
+
+  setMode(mode: WorkMode): void {
+    this.projection.mode = mode;
+  }
+
+  setCommentResolved(commentId: string, resolved: boolean): boolean {
+    const thread = this.projection.comments.find((comment) => comment.id === commentId);
+    const comment = this.folioComment(commentId);
+    if (!thread || !comment) return false;
+    const resolvedNow = this.reviewer.resolveComment(String(comment.id), { resolved });
+    this.readCache = undefined;
+    if (!resolvedNow) return false;
+    this.resolved.set(commentId, resolved);
+    thread.resolved = resolved || undefined;
+    this.pending = true;
+    this.projection.docRevision += 1;
+    return true;
+  }
+
+  async serialize(): Promise<Uint8Array> {
+    if (!this.pending) return this.opened && this.current === this.opened.withIds ? this.opened.original : this.current;
+    let result = await this.reviewer.save({ repack: 'refuse' });
+    let repack = false;
+    if (result.type === 'repackRefused') {
+      result = await this.reviewer.save({ repack: 'allow' });
+      repack = true;
+    }
+    this.readCache = undefined;
+    if (result.type === 'repackRefused') throw new ForeignInvariantError(REPACK_REFUSED);
+    const bytes = await fromFolioView(new Uint8Array(result.buffer), this.utf16);
+    // Resolving a thread touches only the comment parts; the same scope guard as for every operation. The hub turns
+    // ForeignInvariantError into a refusal and returns the session to its last good bytes.
+    const violation = await describeScopeViolation(this.current, bytes, { parts: COMMENT_PARTS, paragraphs: new Set(), repack });
+    if (violation) throw new ForeignInvariantError(violation);
+    return bytes;
+  }
+
+  async verify(written: Uint8Array): Promise<VerifiedBytes> {
+    // The bytes read back from disk equal, byte for byte, the bytes this session produced and already parsed into
+    // the projection after the operation: nothing new to read. Any other bytes are opened again by folio.
+    const same = equalBytes(written, this.current);
+    if (same && !this.pending) return { bytes: written };
+    if (!this.pending && this.opened && this.current === this.opened.withIds && this.sameBytes(written, this.opened.original)) {
+      return { bytes: this.opened.withIds };
+    }
+    const reread = await this.openReviewer(written, ASSISTANT);
+    const blocks = reread.snapshot().blocks.length;
+    if (blocks === 0 && this.folioBlocks().length > 0) {
+      throw new Error('Po zapisie kopia robocza okazała się pusta.');
+    }
+    return { bytes: written };
+  }
+
+  markSaved(verified: VerifiedBytes, savedAt: string): void {
+    this.good = verified.bytes;
+    if (this.pending) {
+      this.current = verified.bytes;
+      this.pending = false;
+    }
+    this.projection.lastCheckpointAt = savedAt;
+    this.saved = this.captureState();
+  }
+
+  async rollback(): Promise<void> {
+    const state = this.saved;
+    this.changeMeta = new Map(state.changeMeta);
+    this.commentMeta = new Map(state.commentMeta);
+    this.resolved = new Map(state.resolved);
+    this.projection.docRevision = state.docRevision;
+    this.projection.mode = state.mode;
+    this.projection.lastCheckpointAt = state.lastCheckpointAt;
+    // Always reopen the engine: a step that threw may have changed folio's memory before current/good moved.
+    await this.restore(this.good);
+  }
+
+  /**
+   * A16: metadata is keyed only by durable ids (`chg_<w:id>`, `c_<w:id>`), never by position (`p_003:Asystent`),
+   * so after a restart a flag cannot move to another change. The keys are the ones the old engine also writes and
+   * reads, so the case file stays readable by it and by Trop.
+   */
+  exportMetadata(): SessionMetadata {
+    const changeReasons: SessionMetadata['changeReasons'] = {};
+    const live = this.changeIds();
+    for (const [id, meta] of this.changeMeta) if (live.has(id)) changeReasons[id] = meta;
+    const commentMeta: SessionMetadata['commentMeta'] = {};
+    const threads = new Set(this.projection.comments.flatMap((thread) => [thread.id, ...thread.replies.map((reply) => reply.id)]));
+    for (const [id, meta] of this.commentMeta) {
+      if (!threads.has(id)) continue;
+      const resolved = this.resolved.get(id);
+      commentMeta[id] = resolved === undefined ? meta : { ...meta, resolved };
+    }
+    for (const [id, resolved] of this.resolved) {
+      if (!commentMeta[id] && threads.has(id)) {
+        const thread = this.projection.comments.find((candidate) => candidate.id === id);
+        if (thread) commentMeta[id] = { quote: thread.quote, category: thread.category, legalBasis: [], needsVerification: false, detectedCitations: [], resolved };
+      }
+    }
+    return { changeReasons, commentMeta };
+  }
+
+  restorePersisted(state: { docRevision: number; mode: WorkMode; metadata: Partial<SessionMetadata> }): void {
+    this.projection.docRevision = state.docRevision;
+    this.projection.mode = state.mode;
+    const durableChange = /^chg_\d+$/;
+    const durableComment = /^c_\d+$/;
+    // R5-2: what is stored is what is written back on the next save, so the legacy statuses (`checked-found`,
+    // `not-found`) and the flag that follows from them are canonical from the moment they are read, as the old engine does.
+    const canonical = <T extends { verifications?: CitationVerification[]; needsVerification: boolean }>(meta: T): T => {
+      if (!meta.verifications) return meta;
+      const verifications = normalizeCitationVerifications(meta.verifications);
+      return {
+        ...meta,
+        verifications,
+        needsVerification: verifications.length > 0 ? hasOpenVerificationFlag(verifications) : meta.needsVerification,
+      };
+    };
+    for (const [id, meta] of Object.entries(state.metadata.changeReasons ?? {})) {
+      if (durableChange.test(id)) this.changeMeta.set(id, canonical(meta));
+    }
+    for (const [id, stored] of Object.entries(state.metadata.commentMeta ?? {})) {
+      if (!durableComment.test(id)) continue;
+      const meta = canonical(stored);
+      if (meta.replies) {
+        meta.replies = Object.fromEntries(Object.entries(meta.replies).map(([replyId, reply]) => [replyId, canonical(reply)]));
+      }
+      this.commentMeta.set(id, meta);
+      if (meta.resolved !== undefined) this.resolved.set(id, meta.resolved);
+    }
+    this.applyMetadata();
+    this.saved = this.captureState();
+  }
+}
+
+function collectFlowContainersOutsideFallback(xml: string): { body?: XmlElementSpan; cells: XmlElementSpan[] } {
+  let body: XmlElementSpan | undefined;
+  const cells: XmlElementSpan[] = [];
+  const visit = (element: XmlElementSpan): void => {
+    if (element.name === 'mc:Fallback' || element.name.endsWith(':Fallback')) return;
+    if (element.name === 'w:body' && !body) body = element;
+    if (element.name === 'w:tc') cells.push(element);
+    for (const child of element.children) visit(child);
+  };
+  for (const root of indexXmlElements(xml)) visit(root);
+  return { body, cells };
+}
+
+function lastFlowBlockElement(children: readonly XmlElementSpan[]): XmlElementSpan | undefined {
+  for (let i = children.length - 1; i >= 0; i -= 1) {
+    const child = children[i]!;
+    if (child.name === 'w:p' || child.name === 'w:tbl') return child;
+    if (child.name === 'w:sdt') {
+      const content = child.children.find((c) => c.name === 'w:sdtContent');
+      const nested = content && lastFlowBlockElement(content.children);
+      if (nested !== undefined) return nested;
+    }
+    if (child.name === 'w:customXml') {
+      const nested = lastFlowBlockElement(child.children);
+      if (nested !== undefined) return nested;
+    }
+  }
+  return undefined;
+}
+
+function lastFlowBlock(children: readonly XmlElementSpan[]): 'paragraph' | 'table' | undefined {
+  const el = lastFlowBlockElement(children);
+  if (!el) return undefined;
+  return el.name === 'w:p' ? 'paragraph' : 'table';
+}

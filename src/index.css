@@ -1,0 +1,505 @@
+@import "tailwindcss";
+@import "./fonts/fonts.css";
+@import "@fontsource/source-serif-4/400.css";
+@import "@fontsource/source-serif-4/600.css";
+@import "@fontsource/source-serif-4/700.css";
+
+/* Trop design tokens (source: trop-v2 src/memo/page-assets.ts, src/dossier/lawyer-view.ts, src/dossier/teczka-pages.ts) */
+:root {
+  color-scheme: light;
+  --canvas: #ffffff;
+  --paper: #ffffff;
+  --card: #ffffff;
+  --chrome: #f7f7f7;
+  --g1: #f7f7f7;
+  --g2: #f0f0f0;
+  --g3: #e6e6e6;
+  --radius: 6px;
+  --surface: var(--g1);
+  --hover: var(--g1);
+  --selected: var(--g2);
+  --selected-hover: var(--g3);
+  --text: #242424;
+  --heading: #242424;
+  --secondary: #5d5d5d;
+  --decorative: #767676;
+  --separator: var(--g3);
+  --border: #cfcfcf;
+  --link: #1d4ed8;
+  --primary: #242424;
+  --on-primary: #ffffff;
+  --primary-hover: #0d0d0d;
+  --focus: #242424;
+  --tooltip: #242424;
+  --on-tooltip: #ffffff;
+  --scrim: rgb(0 0 0 / 45%);
+  --dialog-shadow: 0 4px 16px rgb(0 0 0 / 20%);
+
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --reading: "Rubik", system-ui, sans-serif;
+
+  /* Trop status palette */
+  --s-ok: #1b9142;
+  --s-chk: #2f5c91;
+  --s-unc: #d21038;
+  --s-gap: #6f3ae3;
+  --s-cli: #7d7d7d;
+  --ok-ink: #1a7434;
+  --chk-ink: #2f5c91;
+  --unc-ink: #c90f35;
+  --gap-ink: #6f3ae3;
+  --cli-ink: #5d5d5d;
+  --ok-bg: #edf7f0;
+  --chk-bg: #ecf4fe;
+  --unc-bg: #feefef;
+  --gap-bg: #f3f2fe;
+  --cli-bg: var(--g2);
+  --ok-bg2: #eaf7ee;
+  --chk-bg2: #dce9fa;
+  --unc-bg2: #fce6e8;
+  --gap-bg2: #e8e5fc;
+  --cli-bg2: var(--g3);
+}
+
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --canvas: #161616;
+    --paper: #161616;
+    --card: #1e1e1e;
+    --chrome: #1e1e1e;
+    --g1: #1e1e1e;
+    --g2: #2a2a2a;
+    --g3: #333333;
+    --surface: var(--g1);
+    --hover: var(--g1);
+    --selected: var(--g2);
+    --selected-hover: var(--g3);
+    --text: #ededed;
+    --heading: #ededed;
+    --secondary: #a6a6a6;
+    --decorative: #989898;
+    --separator: var(--g3);
+    --border: #555555;
+    --link: #93b4ff;
+    --primary: #f3f3f3;
+    --on-primary: #161616;
+    --primary-hover: #d7d7d7;
+    --focus: #eeeeee;
+    --tooltip: #242424;
+    --on-tooltip: #ffffff;
+    --scrim: rgb(0 0 0 / 68%);
+    --dialog-shadow: 0 8px 32px rgb(0 0 0 / 55%);
+
+    --s-chk: #89b4ea;
+    --s-ok: #4cc477;
+    --s-unc: #fd8a8c;
+    --s-gap: #b0a2ff;
+    --s-cli: #b0b0b0;
+    --ok-ink: #80d99a;
+    --chk-ink: #89b4ea;
+    --unc-ink: #fd8a8c;
+    --gap-ink: #b0a2ff;
+    --cli-ink: #c2c2c2;
+    --ok-bg: #1c3022;
+    --chk-bg: #1b2f46;
+    --unc-bg: #442323;
+    --gap-bg: #2d2945;
+    --cli-bg: var(--g2);
+    --ok-bg2: #25402e;
+    --chk-bg2: #243d5a;
+    --unc-bg2: #552b2b;
+    --gap-bg2: #3a3458;
+    --cli-bg2: var(--g3);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #161616;
+  --paper: #161616;
+  --card: #1e1e1e;
+  --chrome: #1e1e1e;
+  --g1: #1e1e1e;
+  --g2: #2a2a2a;
+  --g3: #333333;
+  --surface: var(--g1);
+  --hover: var(--g1);
+  --selected: var(--g2);
+  --selected-hover: var(--g3);
+  --text: #ededed;
+  --heading: #ededed;
+  --secondary: #a6a6a6;
+  --decorative: #989898;
+  --separator: var(--g3);
+  --border: #555555;
+  --link: #93b4ff;
+  --primary: #f3f3f3;
+  --on-primary: #161616;
+  --primary-hover: #d7d7d7;
+  --focus: #eeeeee;
+  --tooltip: #242424;
+  --on-tooltip: #ffffff;
+  --scrim: rgb(0 0 0 / 68%);
+  --dialog-shadow: 0 8px 32px rgb(0 0 0 / 55%);
+
+  --s-chk: #89b4ea;
+  --s-ok: #4cc477;
+  --s-unc: #fd8a8c;
+  --s-gap: #b0a2ff;
+  --s-cli: #b0b0b0;
+  --ok-ink: #80d99a;
+  --chk-ink: #89b4ea;
+  --unc-ink: #fd8a8c;
+  --gap-ink: #b0a2ff;
+  --cli-ink: #c2c2c2;
+  --ok-bg: #1c3022;
+  --chk-bg: #1b2f46;
+  --unc-bg: #442323;
+  --gap-bg: #2d2945;
+  --cli-bg: var(--g2);
+  --ok-bg2: #25402e;
+  --chk-bg2: #243d5a;
+  --unc-bg2: #552b2b;
+  --gap-bg2: #3a3458;
+  --cli-bg2: var(--g3);
+}
+
+@media print {
+  :root[data-theme],
+  :root {
+    color-scheme: light;
+    --canvas: #ffffff;
+    --paper: #ffffff;
+    --card: #ffffff;
+    --chrome: #f7f7f7;
+    --g1: #f7f7f7;
+    --g2: #f0f0f0;
+    --g3: #e6e6e6;
+    --surface: var(--g1);
+    --hover: var(--g1);
+    --selected: var(--g2);
+    --selected-hover: var(--g3);
+    --text: #242424;
+    --heading: #242424;
+    --secondary: #5d5d5d;
+    --decorative: #767676;
+    --separator: var(--g3);
+    --border: #cfcfcf;
+    --link: #1d4ed8;
+    --primary: #242424;
+    --on-primary: #ffffff;
+    --primary-hover: #0d0d0d;
+    --focus: #242424;
+  }
+}
+
+@theme inline {
+  --font-sans: var(--reading);
+  --font-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --font-mono: var(--mono);
+
+  --text-meta: 0.75rem;
+  --text-meta--line-height: 1.125rem;
+  --text-label: 0.8125rem;
+  --text-label--line-height: 1.25rem;
+  --text-ui: 0.875rem;
+  --text-ui--line-height: 1.375rem;
+  --text-dialog-title: 1.125rem;
+  --text-dialog-title--line-height: 1.75rem;
+
+  --radius-ui: var(--radius);
+  --radius-card: 10px;
+  --shadow-dialog: var(--dialog-shadow);
+
+  /* Surface & structural tokens */
+  --color-canvas: var(--canvas);
+  --color-paper: var(--paper);
+  --color-card: var(--card);
+  --color-chrome: var(--chrome);
+  --color-surface: var(--surface);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-selected-hover: var(--selected-hover);
+  --color-rule: var(--separator);
+  --color-edge: var(--border);
+  --color-ink: var(--text);
+  --color-heading: var(--heading);
+  --color-muted: var(--secondary);
+  --color-control: var(--decorative);
+  --color-link: var(--link);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-focus: var(--focus);
+  --color-tooltip: var(--tooltip);
+  --color-on-tooltip: var(--on-tooltip);
+  --color-scrim: var(--scrim);
+
+  /* Trop status tokens */
+  --color-confirm: var(--ok-ink);
+  --color-confirm-dot: var(--s-ok);
+  --color-confirm-soft: var(--ok-bg);
+  --color-confirm-strong: var(--ok-bg2);
+
+  --color-check: var(--chk-ink);
+  --color-check-dot: var(--s-chk);
+  --color-check-soft: var(--chk-bg);
+  --color-check-strong: var(--chk-bg2);
+
+  --color-danger: var(--unc-ink);
+  --color-danger-dot: var(--s-unc);
+  --color-danger-soft: var(--unc-bg);
+  --color-danger-strong: var(--unc-bg2);
+
+  --color-gap: var(--gap-ink);
+  --color-gap-dot: var(--s-gap);
+  --color-gap-soft: var(--gap-bg);
+  --color-gap-strong: var(--gap-bg2);
+
+  --color-neutral: var(--cli-ink);
+  --color-neutral-dot: var(--s-cli);
+  --color-neutral-soft: var(--cli-bg);
+  --color-neutral-strong: var(--cli-bg2);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--chrome);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .action-primary {
+    border-radius: var(--radius-ui);
+    background-color: var(--primary);
+    color: var(--on-primary);
+
+    &:enabled:hover {
+      background-color: var(--primary-hover);
+    }
+
+    &:disabled {
+      background-color: var(--selected);
+      color: var(--secondary);
+    }
+  }
+
+  .action-secondary {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-ui);
+    background-color: var(--paper);
+    color: var(--text);
+
+    &:enabled:hover {
+      background-color: var(--selected);
+    }
+
+    &:disabled {
+      background-color: var(--surface);
+      color: var(--secondary);
+    }
+  }
+
+  .field {
+    border: 1px solid var(--decorative);
+    border-radius: var(--radius-ui);
+    background-color: var(--paper);
+    color: var(--text);
+
+    &::placeholder {
+      color: var(--secondary);
+      opacity: 1;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 1px;
+    }
+  }
+
+  .trop-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+  }
+}
+
+/*
+ * Folio surroundings chrome (toolbar, scroll desk, popovers) styled with Trop tokens.
+ * The rendered .docx document page (.layout-page) itself is pinned to real paper and ink
+ * so the real document stays untouched in both light and dark mode.
+ */
+.lexdocx-folio .folio-root {
+  --background: var(--paper);
+  --foreground: var(--text);
+  --muted: var(--surface);
+  --muted-foreground: var(--secondary);
+  --accent: var(--selected);
+  --popover: var(--card);
+  --popover-foreground: var(--text);
+  --input: var(--border);
+  --ring: var(--focus);
+
+  --doc-page: var(--paper);
+  --doc-bg: var(--chrome);
+  --doc-bg-subtle: var(--surface);
+  --doc-bg-muted: var(--surface);
+  --doc-bg-hover: var(--selected);
+  --doc-bg-input: var(--card);
+  --doc-text: var(--text);
+  --doc-text-muted: var(--secondary);
+  --doc-text-subtle: var(--secondary);
+  --doc-text-placeholder: var(--secondary);
+  --doc-border: var(--separator);
+  --doc-border-input: var(--border);
+  --doc-border-dark: var(--border);
+  --doc-primary: var(--primary);
+  --doc-primary-foreground: var(--on-primary);
+  --doc-primary-hover: var(--primary-hover);
+  --doc-primary-light: var(--selected);
+  --doc-error: var(--unc-ink);
+  --doc-success: var(--ok-ink);
+
+  /* Pin rendered .docx page surface to authentic white paper & black ink in both themes */
+  --doc-canvas: #ffffff;
+  --doc-canvas-text: #000000;
+
+  font-family: var(--reading);
+  color: var(--text);
+  background-color: var(--chrome);
+  min-width: 0;
+}
+
+/* Folio toolbar chrome: Trop bar surface, hairline separator, compact sizing so all tools stay visible at 1280px */
+.lexdocx-folio [role="toolbar"] {
+  background-color: var(--paper);
+  color: var(--text);
+  border-bottom: 1px solid var(--separator);
+  min-height: 40px;
+  height: auto;
+  padding: 4px 6px;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lexdocx-folio [role="toolbar"] button,
+.lexdocx-folio [role="toolbar"] select {
+  color: var(--text);
+  border-radius: var(--radius);
+  font-family: var(--reading);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.lexdocx-folio [role="toolbar"] .folio-default-select-trigger,
+.lexdocx-folio [role="toolbar"] button[role="combobox"] {
+  height: 28px;
+  padding: 0 5px;
+  gap: 2px;
+  font-size: 11.5px;
+  max-width: 84px;
+  min-width: 0;
+}
+
+.lexdocx-folio [role="toolbar"] select {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+}
+
+/* Hide Folio's redundant 260px inline tracked-change author caption (changes live in the LexDocx Inspector)
+   so typing in suggesting mode never pushes formatting controls into the overflow menu at 1280px-1440px. */
+.lexdocx-folio [role="toolbar"] span[style*="max-width: 260px"] {
+  display: none !important;
+}
+
+.lexdocx-folio [role="toolbar"] button:hover:not(:disabled) {
+  background-color: var(--selected);
+}
+
+.lexdocx-folio [role="toolbar"] [aria-pressed="true"] {
+  background-color: var(--selected);
+  color: var(--text);
+}
+
+.lexdocx-folio .folio-panels-row {
+  background-color: var(--chrome);
+  min-width: 0;
+}
+
+/* Keep the rendered .docx document page untouched in both light and dark mode */
+.lexdocx-folio .layout-page {
+  --doc-canvas: #ffffff;
+  --doc-canvas-text: #000000;
+  --doc-page: #ffffff;
+  --doc-bg: #f7f7f7;
+  --doc-text: #000000;
+  --doc-text-muted: #5d5d5d;
+  --doc-text-subtle: #767676;
+  --doc-border: #cfcfcf;
+  --doc-link: #1d4ed8;
+  color-scheme: light;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%), 0 2px 10px rgb(0 0 0 / 6%);
+}
+
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .lexdocx-folio .layout-page {
+    box-shadow: 0 2px 14px rgb(0 0 0 / 45%);
+  }
+}
+
+.doc-prose {
+  font-family: var(--font-serif);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes anchor-pulse-ring {
+  0% {
+    background-color: var(--separator);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.anchor-highlight-flash {
+  animation: anchor-pulse-ring 1.6s cubic-bezier(0.16, 1, 0.3, 1);
+  border-radius: var(--radius-ui);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anchor-highlight-flash {
+    animation: none;
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
