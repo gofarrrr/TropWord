@@ -5,7 +5,7 @@
  * 3. „Własny projekt” (draft) mode must not create tracked changes when typing; „Recenzja umowy” stays suggesting.
  * 4. „Przywróć oryginał” refreshes the Folio view immediately.
  * 5. Footnote/header/footer change cards in folio mode are non-actionable with Word-only explanation, excluded from bulk Assistant count, and refusals show as error notices.
- * 6. McpConnectModal configuration snippets use `node <ścieżka-do-lexdocx>/bin/lex-docx-mcp.mjs`, not `npx lex-docx-mcp`.
+ * 6. McpConnectModal configuration snippets use `node <ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs`, not `npx lex-docx-mcp`.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -312,7 +312,7 @@ test('R-UX2 #5: Footnote and header cards in folio mode explain Word-only resolu
   }
 });
 
-test('R-UX2 #6: McpConnectModal suggests node <ścieżka-do-lexdocx>/bin/lex-docx-mcp.mjs instead of npx lex-docx-mcp', async ({ page }) => {
+test('R-UX2 #6: McpConnectModal suggests node <ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs instead of npx lex-docx-mcp', async ({ page }) => {
   const hub = await startHub(['umowa-lo']);
   try {
     await openAndWait(page, hub.launchUrl);
@@ -326,7 +326,7 @@ test('R-UX2 #6: McpConnectModal suggests node <ścieżka-do-lexdocx>/bin/lex-doc
     const texts = await preBlocks.allTextContents();
     for (const block of texts) {
       expect(block).not.toContain('npx');
-      expect(block).toContain('<ścieżka-do-lexdocx>/bin/lex-docx-mcp.mjs');
+      expect(block).toContain('<ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs');
       expect(block).toContain('node');
     }
   } finally {

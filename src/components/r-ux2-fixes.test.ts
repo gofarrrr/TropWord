@@ -1,7 +1,7 @@
 /**
  * R-UX2 unit tests covering:
  * - #2 ExportClientModal overwrite checkbox flow for .klient.docx and .final.docx
- * - #6 McpConnectModal command templates (node <ścieżka-do-lexdocx>/bin/lex-docx-mcp.mjs)
+ * - #6 McpConnectModal command templates (node <ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs)
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,7 +46,7 @@ test('R-UX2 #2: ExportClientModal shows overwrite checkbox and disables submit f
   }
 });
 
-test('R-UX2 #6: McpConnectModal uses node <ścieżka-do-lexdocx>/bin/lex-docx-mcp.mjs instead of npx lex-docx-mcp', () => {
+test('R-UX2 #6: McpConnectModal uses node <ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs instead of npx lex-docx-mcp', () => {
   const source = fs.readFileSync(new URL('./McpConnectModal.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /\bnpx\b/, 'McpConnectModal must not suggest npx for this private package');
   assert.match(source, /bin\/lex-docx-mcp\.mjs/, 'McpConnectModal must point to bin/lex-docx-mcp.mjs');
@@ -61,6 +61,6 @@ test('R-UX2 #6: McpConnectModal uses node <ścieżka-do-lexdocx>/bin/lex-docx-mc
     onExecuteTool: async () => ({}),
   }));
   assert.doesNotMatch(html, /\bnpx\b/);
-  assert.match(html, /&lt;ścieżka-do-lexdocx&gt;\/bin\/lex-docx-mcp\.mjs/);
+  assert.match(html, /&lt;ścieżka-do-TropWord&gt;\/bin\/lex-docx-mcp\.mjs/);
   assert.match(html, /node/);
 });
