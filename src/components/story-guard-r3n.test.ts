@@ -126,6 +126,6 @@ test('R3n the refusal about a comment is a Polish sentence that names who may do
   const text = FOREIGN_PART_MESSAGE(['word/comments.xml']);
   assert.match(text, /komentarz innego autora lub Asystenta/);
   assert.match(text, /tylko własne komentarze i odpowiedzi/);
-  assert.match(text, /panelu LexDocx/);
+  assert.match(text, /panelu TropWord/);
   assert.match(FOREIGN_PART_MESSAGE(['word/footnotes.xml']), /nagłówki, stopki, przypisy/);
 });

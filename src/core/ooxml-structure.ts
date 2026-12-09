@@ -38,7 +38,7 @@ export const storyPartName = /^word\/(header[^/]*|footer[^/]*|footnotes|endnotes
 export const storyRevisionName = /^w:(?:ins|del|moveFrom|moveTo)$/;
 export const moveMarkerName = /^w:(moveFrom|moveTo)Range(Start|End)$/;
 export const customXmlRangeName = /^w:customXml(Ins|Del|MoveFrom|MoveTo)Range(Start|End)$/;
-export const unsupportedStoryChange = 'LexDocx nie może rozstrzygnąć tej zmiany.';
+export const unsupportedStoryChange = 'TropWord nie może rozstrzygnąć tej zmiany.';
 
 export function contentControlKindLabel(rangeKind: string): string {
   if (rangeKind === 'Del') return 'usunięta kontrolka treści';
@@ -47,11 +47,11 @@ export function contentControlKindLabel(rangeKind: string): string {
 }
 
 export function contentControlBlockMessage(location: string, rangeKind: string): string {
-  return `Zmiana w miejscu ${location} (${contentControlKindLabel(rangeKind)}) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
+  return `Zmiana w miejscu ${location} (${contentControlKindLabel(rangeKind)}) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
 }
 
 export function insertedControlRejectMessage(location: string): string {
-  return `LexDocx nie odrzuca wstawionej kontrolki treści w miejscu ${location} — otwórz plik w Wordzie, odrzuć tę zmianę i wczytaj plik ponownie.`;
+  return `TropWord nie odrzuca wstawionej kontrolki treści w miejscu ${location} — otwórz plik w Wordzie, odrzuć tę zmianę i wczytaj plik ponownie.`;
 }
 
 export interface StoryPart {
@@ -426,7 +426,7 @@ export const structureChangeLabel: Record<string, { label: string; always: boole
 };
 
 export function structureBlockMessage(location: string, label: string): string {
-  return `Zmiana w miejscu ${location} (${label}) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
+  return `Zmiana w miejscu ${location} (${label}) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
 }
 
 export function collectStructureChanges(
@@ -604,7 +604,7 @@ export function unpairedMoveStarts(file: string, xml: string): Set<number> {
 }
 
 export function unpairedMoveBlockMessage(file: string, location: string): string {
-  return `Eksport czysty (.final.docx) jest zablokowany. Zmiana przeniesienia w miejscu ${location} (${file}) nie ma pary źródło–cel, którą LexDocx potrafi dopasować. Rozstrzygnij zmianę w Wordzie i wczytaj plik ponownie.`;
+  return `Eksport czysty (.final.docx) jest zablokowany. Zmiana przeniesienia w miejscu ${location} (${file}) nie ma pary źródło–cel, którą TropWord potrafi dopasować. Rozstrzygnij zmianę w Wordzie i wczytaj plik ponownie.`;
 }
 
 export const upfrontParagraphPropertyLabel: Record<string, string> = {
@@ -639,7 +639,7 @@ export const upfrontPackageLabel: Record<string, string> = {
 };
 
 export function upfrontRevisionMessage(location: string, label: string): string {
-  return `Eksport czysty (.final.docx) jest zablokowany. Zmiana w miejscu ${location} (${label}) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
+  return `Eksport czysty (.final.docx) jest zablokowany. Zmiana w miejscu ${location} (${label}) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
 }
 
 export function packagePlace(file: string): string {
@@ -713,7 +713,7 @@ export function storyRevisionLabel(name: string): string {
 
 export function nestedStoryChangeMessage(revision: StoryRevision, location: string): string | undefined {
   if (revision.protectedAncestor) {
-    return `W miejscu ${location} ${revision.protectedAncestor} zawiera zmianę autora ${revision.author} (${storyRevisionLabel(revision.span.name)}). LexDocx nie może jej rozstrzygnąć bez zmiany zapisu, w którym się znajduje — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
+    return `W miejscu ${location} ${revision.protectedAncestor} zawiera zmianę autora ${revision.author} (${storyRevisionLabel(revision.span.name)}). TropWord nie może jej rozstrzygnąć bez zmiany zapisu, w którym się znajduje — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
   }
   const label = nestedInPropertyChangeLabel[revision.span.name];
   if (!revision.container || !label || revision.author === 'Asystent') return undefined;

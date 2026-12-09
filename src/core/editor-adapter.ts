@@ -564,7 +564,7 @@ export class OoxmlEditorAdapter implements EditorAdapter {
     const xmlResult = resolveStoryChange(model, changeId, 'accept', lawyerAuthor) ?? resolveBodyXmlChange(model, changeId, 'accept');
     if (xmlResult) return xmlResult;
     if (changeHidesInnerMarkup(model, changeId)) {
-      return { status: 'rejected', reason: 'LexDocx nie może rozstrzygnąć tej zmiany.' };
+      return { status: 'rejected', reason: 'TropWord nie może rozstrzygnąć tej zmiany.' };
     }
 
     let touched = false;
@@ -622,7 +622,7 @@ export class OoxmlEditorAdapter implements EditorAdapter {
     const xmlResult = resolveStoryChange(model, changeId, 'reject', lawyerAuthor) ?? resolveBodyXmlChange(model, changeId, 'reject');
     if (xmlResult) return xmlResult;
     if (changeHidesInnerMarkup(model, changeId)) {
-      return { status: 'rejected', reason: 'LexDocx nie może rozstrzygnąć tej zmiany.' };
+      return { status: 'rejected', reason: 'TropWord nie może rozstrzygnąć tej zmiany.' };
     }
 
     let touched = false;

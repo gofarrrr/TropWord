@@ -49,20 +49,20 @@ export interface DocumentChanges {
 const COMPARED = 'porównano autora, rodzaj, tekst, akapit (w14:paraId; akapit podzielony Enterem liczy się jako jeden) i położenie w tekście sprzed zmian';
 
 export function movedOrResolvedMessage(count: number, authors: string): string {
-  return `${EDITOR_SAVE_PREFIX} Po zapisie nie ma w tym samym miejscu oczekujących zmian śledzonych innych autorów (liczba zmian: ${count}, autorzy: ${authors}; ${COMPARED}), a prawnik nie pisał w ich miejscu. Zapis przyjmuje, odrzuca albo przenosi te zmiany; zmiany przyjmuje się i odrzuca wyłącznie w panelu LexDocx.`;
+  return `${EDITOR_SAVE_PREFIX} Po zapisie nie ma w tym samym miejscu oczekujących zmian śledzonych innych autorów (liczba zmian: ${count}, autorzy: ${authors}; ${COMPARED}), a prawnik nie pisał w ich miejscu. Zapis przyjmuje, odrzuca albo przenosi te zmiany; zmiany przyjmuje się i odrzuca wyłącznie w panelu TropWord.`;
 }
 
 export function insideProposalMessage(count: number, authors: string): string {
-  return `${EDITOR_SAVE_PREFIX} Zapis zmienia oczekujące zmiany śledzone innych autorów w miejscu, w którym pisze prawnik (liczba zmian: ${count}, autorzy: ${authors}; ${COMPARED}). Nie można pisać wewnątrz ani w miejscu cudzej propozycji: najpierw przyjmij albo odrzuć tę propozycję w panelu LexDocx.`;
+  return `${EDITOR_SAVE_PREFIX} Zapis zmienia oczekujące zmiany śledzone innych autorów w miejscu, w którym pisze prawnik (liczba zmian: ${count}, autorzy: ${authors}; ${COMPARED}). Nie można pisać wewnątrz ani w miejscu cudzej propozycji: najpierw przyjmij albo odrzuć tę propozycję w panelu TropWord.`;
 }
 
 /** R3l: the parts of a split change could belong to more than one change; the hub does not guess. */
 export function ambiguousSplitMessage(count: number, authors: string): string {
-  return `${EDITOR_SAVE_PREFIX} Nie da się jednoznacznie ustalić, do której oczekującej zmiany innego autora należą części podzielone pisaniem prawnika (liczba zmian: ${count}, autorzy: ${authors}; ${COMPARED}). Cofnij ostatnie pisanie w tej propozycji albo najpierw przyjmij lub odrzuć ją w panelu LexDocx.`;
+  return `${EDITOR_SAVE_PREFIX} Nie da się jednoznacznie ustalić, do której oczekującej zmiany innego autora należą części podzielone pisaniem prawnika (liczba zmian: ${count}, autorzy: ${authors}; ${COMPARED}). Cofnij ostatnie pisanie w tej propozycji albo najpierw przyjmij lub odrzuć ją w panelu TropWord.`;
 }
 
 export function ownChangeRemovedMessage(count: number): string {
-  return `${EDITOR_SAVE_PREFIX} Zapis cofa oczekujące usunięcia prawnika (tekst albo znak akapitu usunięty ze śledzeniem wraca do dokumentu) w akapitach, w których prawnik nie dopisał nic nowego (liczba zmian: ${count}; ${COMPARED}). Własne usunięcia także przyjmuje się i odrzuca wyłącznie w panelu LexDocx; własne wstawki można po prostu skasować.`;
+  return `${EDITOR_SAVE_PREFIX} Zapis cofa oczekujące usunięcia prawnika (tekst albo znak akapitu usunięty ze śledzeniem wraca do dokumentu) w akapitach, w których prawnik nie dopisał nic nowego (liczba zmian: ${count}; ${COMPARED}). Własne usunięcia także przyjmuje się i odrzuca wyłącznie w panelu TropWord; własne wstawki można po prostu skasować.`;
 }
 
 const PARAGRAPH = /<w:p\b[^>]*?(?:\/>|>[\s\S]*?<\/w:p>)/g;
@@ -331,7 +331,7 @@ function insertionOrderRefusal(
     const first = order.get(parts?.[0] ?? matched.get(change)!)!;
     const last = parts ? order.get(parts[parts.length - 1])! : first;
     if (first < (lastAt.get(slot) ?? -1)) {
-      return `${EDITOR_SAVE_PREFIX} Zapis zmienia kolejność oczekujących wstawień innych autorów w tym samym miejscu tekstu. Cofnij przestawienie wstawek albo rozstrzygnij je w panelu LexDocx.`;
+      return `${EDITOR_SAVE_PREFIX} Zapis zmienia kolejność oczekujących wstawień innych autorów w tym samym miejscu tekstu. Cofnij przestawienie wstawek albo rozstrzygnij je w panelu TropWord.`;
     }
     lastAt.set(slot, last);
   }

@@ -282,7 +282,7 @@ test('F19b clean serialization blocks unresolved custom XML deletions', async ()
   const bytes = await zip.generateAsync({ type: 'uint8array' });
   const model = await parseDocxBuffer(bytes);
   await assert.rejects(() => exportDocxForClient(model, { mode: 'clean', lawyerAuthor: 'Anna Nowak', baseZipBytes: bytes }), {
-    message: 'Zmiana w miejscu Treść główna (usunięta kontrolka treści) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.',
+    message: 'Zmiana w miejscu Treść główna (usunięta kontrolka treści) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.',
   });
 });
 

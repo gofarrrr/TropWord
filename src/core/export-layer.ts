@@ -437,7 +437,7 @@ function clientExportAuthorIssues(
         if (identity && (foreign || !foreignOnly)) {
           issues.push(foreign
             ? { message: `Eksport dla klienta jest zablokowany. W części pakietu ${part} atrybut ${identity[1]} elementu ${name} zawiera tożsamość „${fromAuthor}” w obrębie elementu innego autora lub elementu bez zapisanego autora.`, blocksClean: true }
-            : { message: `Eksport dla klienta jest zablokowany. W części pakietu ${part} atrybut ${identity[1]} elementu ${name} zawiera tożsamość „${fromAuthor}”, której LexDocx nie zamienia przy eksporcie.`, blocksClean: !removedByClean && !deleted && !tagRemoved });
+            : { message: `Eksport dla klienta jest zablokowany. W części pakietu ${part} atrybut ${identity[1]} elementu ${name} zawiera tożsamość „${fromAuthor}”, której TropWord nie zamienia przy eksporcie.`, blocksClean: !removedByClean && !deleted && !tagRemoved });
           if (firstOnly) return true;
           // Everything below a foreign element is foreign and already blocks.
           if (foreign) continue;
@@ -473,7 +473,7 @@ function packageIdentityBlockers(xml: string, part: string, fromAuthor: string, 
     for (const [, key, , , value] of open.matchAll(xmlAttributePattern)) {
       if (!identityAttribute.test(key) || !isAssistantIdentity(value, assistant)) continue;
       if (replacesLiteral && value.includes(escapedFrom)) continue;
-      blockers.push(`Eksport dla klienta jest zablokowany. W części pakietu ${part} atrybut ${key} elementu ${element.name} zawiera tożsamość „${fromAuthor}” (także w zapisie z innymi wielkimi literami, znakami niewidocznymi lub kodami znaków), której LexDocx nie zamienia przy eksporcie.`);
+      blockers.push(`Eksport dla klienta jest zablokowany. W części pakietu ${part} atrybut ${key} elementu ${element.name} zawiera tożsamość „${fromAuthor}” (także w zapisie z innymi wielkimi literami, znakami niewidocznymi lub kodami znaków), której TropWord nie zamienia przy eksporcie.`);
       if (firstOnly) return true;
     }
     return element.children.some(visit);
@@ -790,7 +790,7 @@ export function unresolvedContentControlsMessage(partNames: Iterable<string>): s
   const unresolvedWord = one ? 'tej zmiany' : 'tych zmian';
   const decisionWord = one ? 'tę zmianę' : 'te zmiany';
   const placeWord = one ? 'tej części' : 'tych częściach';
-  return `Eksport czysty (.final.docx) jest zablokowany. Liczba części pakietu z nierozstrzygniętą zmianą kontrolki treści: ${parts.length}. ${partWord}: ${parts.join(', ')}. LexDocx nie potrafi bezpiecznie rozstrzygnąć ${unresolvedWord} w ${placeWord} — otwórz plik w Wordzie, przyjmij lub odrzuć ${decisionWord} i wczytaj plik ponownie.`;
+  return `Eksport czysty (.final.docx) jest zablokowany. Liczba części pakietu z nierozstrzygniętą zmianą kontrolki treści: ${parts.length}. ${partWord}: ${parts.join(', ')}. TropWord nie potrafi bezpiecznie rozstrzygnąć ${unresolvedWord} w ${placeWord} — otwórz plik w Wordzie, przyjmij lub odrzuć ${decisionWord} i wczytaj plik ponownie.`;
 }
 
 function containsCustomXmlRange(elements: XmlElementSpan[]): boolean {

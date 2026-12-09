@@ -16,7 +16,7 @@ Instructions for AI agents (Claude Code, Codex, Gemini and others) working in th
 
 ## Test gate on GitHub Actions
 
-- **[.github/workflows/ci.yml](.github/workflows/ci.yml)** runs on `push` to `main`, `pull_request` to `main`, and manual `workflow_dispatch` (`gh workflow run ci.yml --ref <branch>`), with `concurrency` (`cancel-in-progress: true` per branch). On the public repository `gofarrrr/tropword`, standard Linux GitHub Actions runners are free and unlimited:
+- **[.github/workflows/ci.yml](.github/workflows/ci.yml)** runs on `push` to `main`, `pull_request` to `main`, and manual `workflow_dispatch` (`gh workflow run ci.yml --ref <branch>`), with `concurrency` (`cancel-in-progress: true` per branch). On the public repository `gofarrrr/TropWord`, standard Linux GitHub Actions runners are free and unlimited:
   - `lint-build-fuzz` (`npm run lint`, `npm run build`, `npm run test:fuzz`);
   - `test` (full `npm test` with LibreOffice + `xmllint`, split into 4 parallel shards);
   - `test-ooxml` (legacy `ooxml` suite with LibreOffice + `xmllint`, split into 2 parallel shards);

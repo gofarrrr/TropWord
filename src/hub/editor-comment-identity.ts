@@ -47,5 +47,5 @@ export async function protectedCommentsRefusal(before: Uint8Array, after: Uint8A
     return null;
   }
   if (problems === null || problems.length === 0) return null;
-  return `${EDITOR_SAVE_PREFIX} Zapis zmienia komentarz innego autora lub Asystenta, a te komentarze są w oknie tylko do odczytu (liczba: ${problems.length}): ${problems.slice(0, 3).join('; ')}. Porównano treść, autora, datę, inicjały, miejsce w tekście i wątek każdego takiego komentarza przed zapisem i po nim. Własne komentarze i odpowiedzi prawnika można dodawać, zmieniać i usuwać; cały wątek Asystenta usuwa się w panelu LexDocx.`;
+  return `${EDITOR_SAVE_PREFIX} Zapis zmienia komentarz innego autora lub Asystenta, a te komentarze są w oknie tylko do odczytu (liczba: ${problems.length}): ${problems.slice(0, 3).join('; ')}. Porównano treść, autora, datę, inicjały, miejsce w tekście i wątek każdego takiego komentarza przed zapisem i po nim. Własne komentarze i odpowiedzi prawnika można dodawać, zmieniać i usuwać; cały wątek Asystenta usuwa się w panelu TropWord.`;
 }

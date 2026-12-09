@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ExportClientModal } from '../components/ExportClientModal';
 import type { TrackedChangeSummary } from '../core/types';
 
-const sentence = 'Zmiana w miejscu Treść główna (wstawiona kontrolka treści) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.';
+const sentence = 'Zmiana w miejscu Treść główna (wstawiona kontrolka treści) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.';
 
 function change(author: string): TrackedChangeSummary {
   return {
@@ -60,6 +60,6 @@ test('N5 the export screen names no file format and describes both reasons for a
   assert.equal(source.includes('OOXML'), false);
   assert.equal(source.includes('pakietu ZIP'), false);
   assert.match(html, /otwarta zmiana innego autora/);
-  assert.match(html, /zmiana, której LexDocx nie potrafi rozstrzygnąć/);
+  assert.match(html, /zmiana, której TropWord nie potrafi rozstrzygnąć/);
   assert.match(source, /polishCount\(result\.leakAudit\.scannedFiles, 'część', 'części', 'części'\)/);
 });

@@ -11,8 +11,8 @@ import { ENGINES, LAWYER, call, fixtureBytes, openCase } from './helpers';
 import os from 'node:os';
 import path from 'node:path';
 
-const AGENT_MODE = /tryb „draft” \(bez śledzenia zmian\) włącza wyłącznie prawnik w oknie LexDocx/;
-const FULL_CLEAN = /nie zastosowano: typografia całego dokumentu bez śledzenia zmian \(full_clean_no_track_changes\) wymaga trybu „draft”, który włącza wyłącznie prawnik w oknie LexDocx; dokument jest w trybie „review”\./;
+const AGENT_MODE = /tryb „draft” \(bez śledzenia zmian\) włącza wyłącznie prawnik w oknie TropWord/;
+const FULL_CLEAN = /nie zastosowano: typografia całego dokumentu bez śledzenia zmian \(full_clean_no_track_changes\) wymaga trybu „draft”, który włącza wyłącznie prawnik w oknie TropWord; dokument jest w trybie „review”\./;
 
 for (const engine of ENGINES) {
   test(`[${engine}] T-11 open_document(mode: "draft") from the agent keeps review; full-clean typography is refused`, async (t) => {

@@ -18,8 +18,8 @@ Lokalne, w 100% offline narzędzie open-source (dawna nazwa robocza: *LexDocx*) 
 
 ## Szybki start (Node.js 24+)
 ```bash
-git clone https://github.com/gofarrrr/tropword.git
-cd tropword
+git clone https://github.com/gofarrrr/TropWord.git
+cd TropWord
 npm ci
 npm run build          # buduje interfejs do dist/ (jednorazowo i po zmianach w kodzie)
 npm start -- --workspace "/sciezka/do/spraw" --author "r.pr. Jan Kowalski"
@@ -43,7 +43,7 @@ Serwer działa uruchomiony z **dowolnego katalogu**, sam odnajduje działający 
 | `--no-open` | nie otwiera przeglądarki |
 | `--print-url` | wypisuje świeży jednorazowy adres przeglądarki działającego huba i kończy |
 
-Polecenie: `node /sciezka/do/tropword/bin/lex-docx-mcp.mjs …` (po `npm link` w katalogu projektu dostępne są polecenia `tropword …` oraz zgodny wstecznie alias `lex-docx-mcp …`).
+Polecenie: `node /sciezka/do/TropWord/bin/lex-docx-mcp.mjs …` (po `npm link` w katalogu projektu dostępne są polecenia `tropword …` oraz zgodny wstecznie alias `lex-docx-mcp …`).
 
 ## Konfiguracja klientów AI
 
@@ -53,7 +53,7 @@ Polecenie: `node /sciezka/do/tropword/bin/lex-docx-mcp.mjs …` (po `npm link` w
   "mcpServers": {
     "tropword": {
       "command": "node",
-      "args": ["/sciezka/do/tropword/bin/lex-docx-mcp.mjs", "--workspace", "/sciezka/do/spraw", "--port", "43123", "--author", "r.pr. Jan Kowalski"]
+      "args": ["/sciezka/do/TropWord/bin/lex-docx-mcp.mjs", "--workspace", "/sciezka/do/spraw", "--port", "43123", "--author", "r.pr. Jan Kowalski"]
     }
   }
 }
@@ -63,13 +63,13 @@ Polecenie: `node /sciezka/do/tropword/bin/lex-docx-mcp.mjs …` (po `npm link` w
 ```toml
 [mcp_servers.tropword]
 command = "node"
-args = ["/sciezka/do/tropword/bin/lex-docx-mcp.mjs", "--workspace", "/sciezka/do/spraw", "--port", "43123", "--no-open", "--author", "r.pr. Jan Kowalski"]
+args = ["/sciezka/do/TropWord/bin/lex-docx-mcp.mjs", "--workspace", "/sciezka/do/spraw", "--port", "43123", "--no-open", "--author", "r.pr. Jan Kowalski"]
 ```
 
 ### T3 Code (wiele wątków jednocześnie)
 Wszystkie wątki podpinają się do jednego huba przez plik tokenu `0600` w `~/.lex-docx-mcp/` bez błędu `EADDRINUSE`:
 ```bash
-node /sciezka/do/tropword/bin/lex-docx-mcp.mjs --workspace "/sciezka/do/spraw" --port 43123 --no-open --author "r.pr. Jan Kowalski"
+node /sciezka/do/TropWord/bin/lex-docx-mcp.mjs --workspace "/sciezka/do/spraw" --port 43123 --no-open --author "r.pr. Jan Kowalski"
 ```
 
 ## Silnik i okno
@@ -101,15 +101,15 @@ Projekt **TropWord** jest udostępniany na licencji **[Apache License 2.0](LICEN
 
 ### Quick Start (Node.js 24+)
 ```bash
-git clone https://github.com/gofarrrr/tropword.git
-cd tropword
+git clone https://github.com/gofarrrr/TropWord.git
+cd TropWord
 npm ci
 npm run build
 npm start -- --workspace "/path/to/cases" --author "Lawyer Name"
 ```
 To run the MCP `stdio` server from any directory:
 ```bash
-node /path/to/tropword/bin/lex-docx-mcp.mjs --workspace "/path/to/cases" --port 43123 --no-open --author "Lawyer Name"
+node /path/to/TropWord/bin/lex-docx-mcp.mjs --workspace "/path/to/cases" --port 43123 --no-open --author "Lawyer Name"
 ```
 Run checks: `npm run lint`, `npm test` (full suite also uses `xmllint` and LibreOffice `soffice`), `npm run test:fuzz`, `npm run test:e2e` (Playwright Chromium).
 

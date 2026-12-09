@@ -155,7 +155,7 @@ testOnOoxml('Y1 strażnik wskazuje konkretny nieobsługiwany element i zostawia 
   const before = await part(doc.model.workingPath);
   assert.match(before!, /<w:ptab\b/);
   const args = { docId: doc.docId, anchorId: 'p_001' };
-  const expected = 'Nie można przepisać akapitu p_001. LexDocx wykrył nieobsługiwany element OOXML w:ptab.';
+  const expected = 'Nie można przepisać akapitu p_001. TropWord wykrył nieobsługiwany element OOXML w:ptab.';
   const edit = await mcp(hub, 'propose_edit', { ...args, oldText: '10%', newText: '20%', reason: 'Próba syntetyczna' });
   assert.equal(edit.status, 'rejected');
   assert.equal(edit.reason, expected);
@@ -232,6 +232,6 @@ test('Y1 strażnik wskazuje miejsce treści XML pominiętej przez indeks element
       docId: doc.docId, anchorId: 'p_001', oldText: '10%', newText: '20%', reason: 'Próba syntetyczna',
     });
     assert.equal(result.status, 'rejected');
-    assert.equal(result.reason, `Nie można przepisać akapitu p_001. LexDocx wykrył treść XML poza elementami ${place}.`);
+    assert.equal(result.reason, `Nie można przepisać akapitu p_001. TropWord wykrył treść XML poza elementami ${place}.`);
   }
 });

@@ -181,7 +181,7 @@ export function buildAuthorAliasWarningMessage(params: {
       ? `Wykryto autora „${alias}” (${detail}; ${counts}).`
       : `Wykryto autora „${alias}” — prawdopodobny ${detail} (${counts}).`;
   return (
-    `${intro} Bez Twojego potwierdzenia LexDocx traktuje te wpisy jak zmiany innego autora: ` +
+    `${intro} Bez Twojego potwierdzenia TropWord traktuje te wpisy jak zmiany innego autora: ` +
     `blokuje eksport czysty (.final.docx / .final.pdf) i pozostawia nazwę „${alias}” w .klient.docx. ` +
     `Jeśli to Twoje poprawki, potwierdź „${alias}” jako własnego autora („${defaultAuthor}”) dla tego dokumentu.`
   );
@@ -265,13 +265,13 @@ export function buildCleanExportAliasHint(
   if (blockingAliases.length === 1) {
     return (
       ` Wykryto prawdopodobny alias własnego autora (${names} względem „${defaultAuthor}”) — ` +
-      `jeśli to Twoje poprawki z innego edytora, potwierdź go jako własnego autora w oknie LexDocx ` +
+      `jeśli to Twoje poprawki z innego edytora, potwierdź go jako własnego autora w oknie TropWord ` +
       `(albo ustaw nazwisko „${defaultAuthor}” w tym edytorze).`
     );
   }
   return (
     ` Wykryto prawdopodobne aliasy własnego autora (${names} względem „${defaultAuthor}”) — ` +
-    `jeśli to Twoje poprawki z innego edytora, potwierdź je jako własnego autora w oknie LexDocx ` +
+    `jeśli to Twoje poprawki z innego edytora, potwierdź je jako własnego autora w oknie TropWord ` +
     `(albo ustaw nazwisko „${defaultAuthor}” w tym edytorze).`
   );
 }

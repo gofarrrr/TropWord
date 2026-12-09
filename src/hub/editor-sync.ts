@@ -72,7 +72,7 @@ export function staleRevisionMessage(baseRevision: number, current: number): str
 }
 
 export function resolvesChangesMessage(count: number, authors: string): string {
-  return `${EDITOR_SAVE_PREFIX} Zapis przyjmuje lub odrzuca zmiany śledzone innych autorów (${polishCount(count, 'zmiana', 'zmiany', 'zmian')}, autorzy: ${authors}); sprawdzono zbiór zmian śledzonych (autor, rodzaj, tekst) przed zapisem i po nim. Zmiany przyjmuje się i odrzuca wyłącznie w panelu LexDocx.`;
+  return `${EDITOR_SAVE_PREFIX} Zapis przyjmuje lub odrzuca zmiany śledzone innych autorów (${polishCount(count, 'zmiana', 'zmiany', 'zmian')}, autorzy: ${authors}); sprawdzono zbiór zmian śledzonych (autor, rodzaj, tekst) przed zapisem i po nim. Zmiany przyjmuje się i odrzuca wyłącznie w panelu TropWord.`;
 }
 
 export function foreignAuthoredMessage(count: number, authors: string, lawyer: string): string {
@@ -92,7 +92,7 @@ export function removedPartsMessage(parts: readonly string[]): string {
 }
 
 export const UNKNOWN_EDITING_MESSAGE =
-  'nie zastosowano: okno LexDocx ma niezapisane poprawki prawnika, ale nie ustaliło, w których akapitach (nie udało się porównać treści okna z ostatnią wersją zapisaną w Hubie); dokument się nie zmienił. Spróbuj ponownie, gdy prawnik zapisze poprawki.';
+  'nie zastosowano: okno TropWord ma niezapisane poprawki prawnika, ale nie ustaliło, w których akapitach (nie udało się porównać treści okna z ostatnią wersją zapisaną w Hubie); dokument się nie zmienił. Spróbuj ponownie, gdy prawnik zapisze poprawki.';
 
 /** R3n D3b: the assistant's operation targets the paragraph in which the lawyer is writing (owner decision D3). */
 export function caretParagraphMessage(anchorIds: readonly string[]): string {
@@ -100,7 +100,7 @@ export function caretParagraphMessage(anchorIds: readonly string[]): string {
 }
 
 export function editingFragmentMessage(anchorIds: readonly string[]): string {
-  return `nie zastosowano: prawnik ma w oknie LexDocx niezapisane poprawki w ${anchorIds.length === 1 ? 'akapicie' : 'akapitach'} ${anchorIds.join(', ')}, których dotyczy ta operacja (okno zgłosiło je w odpowiedzi na prośbę o zapis przed operacją); dokument się nie zmienił. Spróbuj ponownie, gdy prawnik zapisze poprawki.`;
+  return `nie zastosowano: prawnik ma w oknie TropWord niezapisane poprawki w ${anchorIds.length === 1 ? 'akapicie' : 'akapitach'} ${anchorIds.join(', ')}, których dotyczy ta operacja (okno zgłosiło je w odpowiedzi na prośbę o zapis przed operacją); dokument się nie zmienił. Spróbuj ponownie, gdy prawnik zapisze poprawki.`;
 }
 
 /**
@@ -343,7 +343,7 @@ export function externalChangeMessage(
   const checked =
     what === 'changed'
       ? 'sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku'
-      : 'sprawdzono obecność pliku na dysku względem ostatniego odczytu lub zapisu przez LexDocx';
+      : 'sprawdzono obecność pliku na dysku względem ostatniego odczytu lub zapisu przez TropWord';
   const prefix =
     operation === 'export'
       ? 'Nie wyeksportowano'
@@ -366,5 +366,5 @@ export function externalChangeMessage(
       : operation === 'open'
         ? 'Użyj „Przeładuj z dysku”, żeby wczytać aktualny plik.'
         : 'Użyj „Przeładuj z dysku”, żeby pracować na aktualnym pliku.';
-  return `${prefix}: plik „${path.basename(file)}” (${role}) ${how} na dysku poza LexDocx od ostatniego odczytu lub zapisu przez LexDocx (${checked}). ${intact} ${recovery}`;
+  return `${prefix}: plik „${path.basename(file)}” (${role}) ${how} na dysku poza TropWord od ostatniego odczytu lub zapisu przez TropWord (${checked}). ${intact} ${recovery}`;
 }

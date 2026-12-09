@@ -4,7 +4,7 @@ Przewodnik po programie dla prawnika: jak uruchomić **TropWord** (dawna nazwa r
 
 > **Dokument żywy.** Opisuje funkcje programu w obecnym stanie. Każda zmiana w kodzie wpływająca na sposób obsługi (przycisk, zakładka, skrót, eksport, komunikat) wymaga aktualizacji tej instrukcji w tej samej gałęzi (zasada zapisana w `AGENTS.md`).
 >
-> Ostatnia aktualizacja: 2026-12-09 (publikacja open-source jako **TropWord** na licencji Apache-2.0 — nowa nazwa w górnym pasku i karcie przeglądarki oraz alias polecenia `tropword` obok zachowanego `lex-docx-mcp`; stan po rundach R-UX2, R-WC2, R-WC3, R-WC5, R-PDF-F, R-AUD-PL, R6 B3, R-WC6 oraz R6 podgląd `.redline.docx`: pasywne wykrywanie zewnętrznych zmian pliku na dysku i trzy akcje odzyskiwania w banerze, pieczęć `workingSha256`, wykrywanie i potwierdzanie aliasów własnego autora, ostrzeżenie o czcionkach spoza zestawu PDF, polskie kontrole przed wysłaniem w zakładce „Audyt prawniczy”, automatyczne udostępnianie brakujących stylów nagłówków `Heading 1`/`2`/`3`, zbiorcze przyjmowanie zmian podzielonych komentarzem oraz podgląd plików `.redline.docx` tylko do odczytu w oknie).
+> Ostatnia aktualizacja: 2026-12-09 (publikacja open-source jako **TropWord** na licencji Apache-2.0 — spójna nazwa **TropWord** w górnym pasku, karcie przeglądarki, komunikatach, logach Huba i zrzutach ekranu instrukcji oraz alias polecenia `tropword` obok zachowanego `lex-docx-mcp`; stan po rundach R-UX2, R-WC2, R-WC3, R-WC5, R-PDF-F, R-AUD-PL, R6 B3, R-WC6 oraz R6 podgląd `.redline.docx`: pasywne wykrywanie zewnętrznych zmian pliku na dysku i trzy akcje odzyskiwania w banerze, pieczęć `workingSha256`, wykrywanie i potwierdzanie aliasów własnego autora, ostrzeżenie o czcionkach spoza zestawu PDF, polskie kontrole przed wysłaniem w zakładce „Audyt prawniczy”, automatyczne udostępnianie brakujących stylów nagłówków `Heading 1`/`2`/`3`, zbiorcze przyjmowanie zmian podzielonych komentarzem oraz podgląd plików `.redline.docx` tylko do odczytu w oknie).
 
 Jeśli szukasz procedury krok po kroku („co zrobić, gdy klient przyśle dokument czysty, z poprawkami albo zmieniony po cichu”), zobacz osobną ściągę: **[Procedura pracy z dokumentem od klienta](procedura-pracy.md)**. Ta instrukcja służy jako przewodnik „co gdzie jest i jak działa”.
 
@@ -12,7 +12,7 @@ Jeśli szukasz procedury krok po kroku („co zrobić, gdy klient przyśle dokum
 
 ## 1. Uruchamianie programu
 
-LexDocx działa wyłącznie lokalnie na Twoim komputerze (bez internetu, bez wysyłania umów na zewnątrz). Uruchamia lokalny **Hub**, który jednocześnie obsługuje okno w przeglądarce oraz połączenie z asystentem AI (MCP).
+TropWord działa wyłącznie lokalnie na Twoim komputerze (bez internetu, bez wysyłania umów na zewnątrz). Uruchamia lokalny **Hub**, który jednocześnie obsługuje okno w przeglądarce oraz połączenie z asystentem AI (MCP).
 
 ### Pierwsze uruchomienie i jednorazowy adres
 
@@ -25,7 +25,7 @@ npm start -- --workspace "<katalog-spraw>" --author "r.pr. Jan Kowalski"
 Po uruchomieniu Hub wypisze jednorazowy adres startowy:
 
 ```text
-[LexDocx Hub] Otwórz w przeglądarce (adres jednorazowy, ważny 10 min): http://127.0.0.1:3000/#token=…
+[TropWord Hub] Otwórz w przeglądarce (adres jednorazowy, ważny 10 min): http://127.0.0.1:3000/#token=…
 ```
 
 Domyślnie program sam otworzy ten adres w domyślnej przeglądarce. Jeśli chcesz otworzyć go ręcznie w innym oknie (np. w panelu T3 Code), dodaj przełącznik `--no-open`:
@@ -81,9 +81,9 @@ Bez przełącznika `--demo` program nigdy nie dopisuje żadnych plików przykła
 
 ## 2. Mapa ekranu
 
-Okno LexDocx dzieli się na cztery stałe obszary: górny pasek narzędzi, obszar dokumentu (z paskiem statusu, paskiem formatowania i konspektem) oraz zwijany prawy panel recenzji i audytu.
+Okno TropWord dzieli się na cztery stałe obszary: górny pasek narzędzi, obszar dokumentu (z paskiem statusu, paskiem formatowania i konspektem) oraz zwijany prawy panel recenzji i audytu.
 
-![Ekran główny LexDocx z otwartą umową, konspektem i panelem zmian](instrukcja/01-ekran-glowny.png)
+![Ekran główny TropWord z otwartą umową, konspektem i panelem zmian](instrukcja/01-ekran-glowny.png)
 
 ### Górny pasek
 
@@ -107,7 +107,7 @@ Bezpośrednio nad dokumentem znajdują się dwa cienkie paski:
    - Obok wyświetla wskazówkę: *„Edycja: treść główna i tabele; nagłówki, stopki i przypisy tylko do odczytu. Zamiast punktorów użyj listy numerowanej.”* Można ją zamknąć przyciskiem `×` po prawej; pojawi się ponownie na czerwono, jeśli spróbujesz edytować obszar tylko do odczytu.
 2. **Pasek formatowania dokumentu:**
    - **Historia:** Cofnij (`Ctrl+Z`), Wykonaj ponownie (`Ctrl+Y`).
-   - **Styl i formatowanie tekstu:** wybór stylu akapitu (np. `Normal`, `heading 1`, `heading 2`, `heading 3` — jeśli plik od klienta nie ma zdefiniowanych stylów nagłówków, LexDocx automatycznie udostępnia w oknie brakujące poziomy 1–3, a po zapisaniu edycji z okna te definicje zostają w `X.asystent.docx` i wyeksportowanych plikach; gdy szablon ma już własne polskie lub zlokalizowane style nagłówków, np. `Nagwek1`, program używa ich bez duplikowania), Pogrubienie (`Ctrl+B`), Kursywa (`Ctrl+I`), Podkreślenie (`Ctrl+U`), Malarz formatów (`Ctrl+Shift+C`), Wstaw symbol (`Ω`).
+   - **Styl i formatowanie tekstu:** wybór stylu akapitu (np. `Normal`, `heading 1`, `heading 2`, `heading 3` — jeśli plik od klienta nie ma zdefiniowanych stylów nagłówków, TropWord automatycznie udostępnia w oknie brakujące poziomy 1–3, a po zapisaniu edycji z okna te definicje zostają w `X.asystent.docx` i wyeksportowanych plikach; gdy szablon ma już własne polskie lub zlokalizowane style nagłówków, np. `Nagwek1`, program używa ich bez duplikowania), Pogrubienie (`Ctrl+B`), Kursywa (`Ctrl+I`), Podkreślenie (`Ctrl+U`), Malarz formatów (`Ctrl+Shift+C`), Wstaw symbol (`Ω`).
    - **Czcionka i akapit:** krój, rozmiar i kolor czcionki, wyrównanie, kierunek tekstu, **Lista numerowana**, Zmniejsz / Zwiększ wcięcie. *(Przycisk listy punktowanej jest celowo ukryty — zamiast punktorów używaj listy numerowanej.)*
    - **Podgląd zmian i nawigacja na stronie:** rozwijana lista **„Wszystkie komentarze”** (pozwala przełączać widoczność znaczników na kartce: *Wszystkie komentarze*, *Ukryj komentarze* lub filtrować według autora; nie usuwa zmian z pliku) oraz strzałki **Poprzednia zmiana** (`<`) i **Następna zmiana** (`>`).
    - **Po prawej:** przycisk **Komentarze** z liczbą komentarzy (wysuwa kolumnę komentarzy przy tekście), **Linijka** oraz **Powiększenie** (domyślnie `100%`).
@@ -167,7 +167,7 @@ Każda otwarta zmiana w prawym panelu ma własną kartę zawierającą:
 - **Gdzie i kto:** lokalizację (np. `Tabela 0, w.3 kol.3`, `ust. 1. (p_009)`), autora oraz ewentualną etykietę **„do sprawdzenia”**. Ikona strzałki `↗` przewija dokument do tego miejsca.
 - **Co:** usunięty tekst (przekreślony na czerwono) i dodany tekst (na zielono; dla nowych akapitów z dopiskiem *Nowy akapit:*).
 - **Dlaczego i Podstawa:** uzasadnienie proponowanej zmiany, wykryte cytowania prawne i ich stan sprawdzenia.
-- **Przyciski decyzji:** **Przyjmij** oraz **Odrzuć**. Decyzje podejmuje się wyłącznie w prawym panelu LexDocx (przyciski akceptacji wewnątrz samego edytora są celowo ukryte, aby każda decyzja przechodziła przez kontrole i zapis historii w Hubie).
+- **Przyciski decyzji:** **Przyjmij** oraz **Odrzuć**. Decyzje podejmuje się wyłącznie w prawym panelu TropWord (przyciski akceptacji wewnątrz samego edytora są celowo ukryte, aby każda decyzja przechodziła przez kontrole i zapis historii w Hubie).
 
 ### Przyjmowanie wszystkich zmian Asystenta
 
@@ -185,7 +185,7 @@ Przycisk **„Porównaj wersje”** na górnym pasku służy do wykrycia wszystk
 4. Jeśli którykolwiek z wybranych plików ma już nierozstrzygnięte zmiany śledzone, program wstrzymuje operację, podaje ich liczbę i autorów oraz prosi o wybór sposobu postępowania osobno dla Wersji A i Wersji B: **przyjmij je**, **odrzuć je** albo **zachowaj je jako zmiany**.
 5. Jeśli plik `.redline.docx` już istnieje w katalogu, program nie nadpisuje go automatycznie — zaznacz pole **„Nadpisz istniejący plik …”** i kliknij **Porównaj ponownie**.
 6. Po zakończeniu zobaczysz podsumowanie różnic oraz dwa przyciski: **„Otwórz podgląd w oknie”** i **„Pobierz …”** (plik zostaje także zapisany w katalogu sprawy).
-7. **Podgląd `.redline.docx` tylko do odczytu:** kliknięcie **„Otwórz podgląd w oknie”** (albo wybranie pliku z sekcji **„Porównania (.redline.docx) — podgląd tylko do odczytu”** w oknie wyboru dokumentów) otwiera porównanie bezpośrednio w oknie LexDocx w trybie przeglądania (`tylko do odczytu`). Przed przejściem z otwartej umowy program zapisuje bieżące poprawki z okna w Hubie (jeśli zapis nie powiedzie się, nie opuszcza dokumentu). Nad dokumentem pojawia się baner z przyciskami **„Pobierz”** oraz **„Wróć do dokumentu roboczego”**, przyciski trybu pracy, zapisu kopii i eksportu są zablokowane, a w prawym panelu **„Różnice w porównaniu”** można przeglądać, filtrować i przeskakiwać między różnicami kliknięciem lub skrótami `J` / `K` (bez przycisków ani skrótów akceptacji/odrzucania). Podgląd nigdy nie modyfikuje pliku `.redline.docx` ani nie tworzy `.asystent.docx` / `.asystent.session.json`.
+7. **Podgląd `.redline.docx` tylko do odczytu:** kliknięcie **„Otwórz podgląd w oknie”** (albo wybranie pliku z sekcji **„Porównania (.redline.docx) — podgląd tylko do odczytu”** w oknie wyboru dokumentów) otwiera porównanie bezpośrednio w oknie TropWord w trybie przeglądania (`tylko do odczytu`). Przed przejściem z otwartej umowy program zapisuje bieżące poprawki z okna w Hubie (jeśli zapis nie powiedzie się, nie opuszcza dokumentu). Nad dokumentem pojawia się baner z przyciskami **„Pobierz”** oraz **„Wróć do dokumentu roboczego”**, przyciski trybu pracy, zapisu kopii i eksportu są zablokowane, a w prawym panelu **„Różnice w porównaniu”** można przeglądać, filtrować i przeskakiwać między różnicami kliknięciem lub skrótami `J` / `K` (bez przycisków ani skrótów akceptacji/odrzucania). Podgląd nigdy nie modyfikuje pliku `.redline.docx` ani nie tworzy `.asystent.docx` / `.asystent.session.json`.
 
 ![Okno „Porównaj wersje” z wyborem sposobu obsługi otwartych zmian](instrukcja/05-porownaj-wersje.png)
 
@@ -215,34 +215,34 @@ Po udanym eksporcie okno wyświetla raport weryfikacji (m.in. liczbę skanowanyc
 
 ### Zmiany zewnętrzne na dysku (pasywne wykrywanie, „Przeładuj / Porównaj / Zapisz jako kopię”) i ochrona przed nadpisaniem
 
-Jeśli w trakcie pracy plik `X.docx` albo `X.asystent.docx` zostanie zmieniony na dysku w innym programie (np. w Wordzie lub WordCraft), LexDocx wykrywa to na dwa sposoby:
-- **Pasywnie w tle (`fs.watch` z opóźnieniem zbiorczym i kontrolą `sha256`):** zaraz po zapisie pliku w innym edytorze w oknie LexDocx sam pojawia się czerwony baner ostrzegawczy (bez czekania na zapis, eksport ani ponowne otwarcie; własne zapisy LexDocx ani sama zmiana daty pliku bez zmiany bajtów nie wywołują fałszywego alarmu).
+Jeśli w trakcie pracy plik `X.docx` albo `X.asystent.docx` zostanie zmieniony na dysku w innym programie (np. w Wordzie lub WordCraft), TropWord wykrywa to na dwa sposoby:
+- **Pasywnie w tle (`fs.watch` z opóźnieniem zbiorczym i kontrolą `sha256`):** zaraz po zapisie pliku w innym edytorze w oknie TropWord sam pojawia się czerwony baner ostrzegawczy (bez czekania na zapis, eksport ani ponowne otwarcie; własne zapisy TropWord ani sama zmiana daty pliku bez zmiany bajtów nie wywołują fałszywego alarmu).
 - **Aktywnie przy operacjach:** przy próbie zapisu kopii, eksportu, przywrócenia oryginału, ponownego otwarcia lub odświeżenia karty program ponownie weryfikuje rozmiar, czas modyfikacji i sumę `sha256` i **odmawia nadpisania** zmienionego pliku.
 
 Na czerwonym banerze masz trzy akcje odzyskiwania:
 - **„Przeładuj z dysku”** — wczytuje aktualną wersję pliku z dysku bez restartowania Huba. Jeśli w pamięci programu są niezapisane lub rozbieżne zmiany Asystenta, najpierw wyświetli się okno potwierdzenia z pytaniem, czy je odrzucić.
-- **„Porównaj z wersją na dysku (redline)”** — otwiera okno porównania dla bieżącej sesji w LexDocx wraz z niezapisaną treścią okna edytora (Wersja A) oraz zmienionego pliku na dysku (Wersja B) i zapisuje `X.redline.docx` do pobrania, zachowując wszystkie blokady otwartych zmian i nadpisywania (przycisk nie pojawia się, jeśli plik został usunięty z dysku).
+- **„Porównaj z wersją na dysku (redline)”** — otwiera okno porównania dla bieżącej sesji w TropWord wraz z niezapisaną treścią okna edytora (Wersja A) oraz zmienionego pliku na dysku (Wersja B) i zapisuje `X.redline.docx` do pobrania, zachowując wszystkie blokady otwartych zmian i nadpisywania (przycisk nie pojawia się, jeśli plik został usunięty z dysku).
 - **„Zignoruj i zapisz jako kopię”** — zapisuje bieżący stan sesji wraz z niezapisaną treścią z okna edytora jako nowy, osobny plik `X.kopia-RRRRMMDD-GGMMSS.docx` (czas lokalny; przy kolizji w tej samej sekundzie z dopiskiem `-2`, `-3`, …) w katalogu sprawy, pozostawiając zmieniony plik na dysku nietknięty. Baner znika, ale dopóki plik na dysku różni się od sesji, dalsze zapisy i eksporty tego dokumentu pozostają zablokowane — żeby pracować dalej, przeładuj plik z dysku albo otwórz zapisaną kopię przez „Zmień dokument”.
 
 **Zewnętrzna edycja `X.asystent.docx` między sesjami programu (pieczęć `workingSha256`):**
-- Przy każdym zapisie kopii roboczej LexDocx zapisuje w pliku `X.asystent.session.json` sumę kontrolną `workingSha256` oraz odciski treści zmian.
+- Przy każdym zapisie kopii roboczej TropWord zapisuje w pliku `X.asystent.session.json` sumę kontrolną `workingSha256` oraz odciski treści zmian.
 - Jeśli między sesjami (lub przed przeładowaniem z dysku) inny program — np. WordCraft — zapisał `X.asystent.docx` i przenumerował identyfikatory `w:id`, przy otwarciu dokumentu u góry okna pojawia się baner ostrzegawczy (bursztynowy, gdy wszystkie zmiany dopasowano jednoznacznie, lub czerwony, gdy pozostały zmiany niejednoznaczne bądź niedopasowane).
-- LexDocx **nie przypisuje** wtedy uzasadnień ani flag `verifications` po samym numerze `w:id`, lecz dopasowuje je po treści zmiany (autor, rodzaj, tekst i kontekst akapitu). W razie niejednoznaczności lub braku dopasowania nie przykleja starych metadanych do innej zmiany i oznacza zmianę jako **„do sprawdzenia”**.
+- TropWord **nie przypisuje** wtedy uzasadnień ani flag `verifications` po samym numerze `w:id`, lecz dopasowuje je po treści zmiany (autor, rodzaj, tekst i kontekst akapitu). W razie niejednoznaczności lub braku dopasowania nie przykleja starych metadanych do innej zmiany i oznacza zmianę jako **„do sprawdzenia”**.
 - Starsze pliki `X.asystent.session.json` (bez pola `workingSha256`) nadal otwierają się bez błędów; pole zostanie dopisane przy najbliższym zapisie kopii roboczej.
 
 ![Czerwony baner zewnętrznej zmiany pliku z przyciskiem „Przeładuj z dysku”](instrukcja/07-zmiana-zewnetrzna.png)
 
 **Ochrona plików wynikowych przed nadpisaniem:**
 - Jeśli w trakcie tej samej sesji Huba eksportujesz `X.klient.docx` albo `X.final.docx` ponownie, a nikt nie zmieniał tego pliku poza programem, zapis przechodzi bez dodatkowych pytań.
-- Jeśli plik `X.klient.docx`, `X.final.docx`, `X.final.pdf` albo `X.redline.docx` istniał w folderze już wcześniej (sprzed uruchomienia Huba) albo został zmieniony poza LexDocx, program **odmawia automatycznego nadpisania** i wyświetla w oknie pole wyboru **„Nadpisz istniejący plik …”** — dopiero po jego zaznaczeniu możesz ponowić zapis.
+- Jeśli plik `X.klient.docx`, `X.final.docx`, `X.final.pdf` albo `X.redline.docx` istniał w folderze już wcześniej (sprzed uruchomienia Huba) albo został zmieniony poza TropWord, program **odmawia automatycznego nadpisania** i wyświetla w oknie pole wyboru **„Nadpisz istniejący plik …”** — dopiero po jego zaznaczeniu możesz ponowić zapis.
 - Dowiązania symboliczne (symlinki) są zawsze odrzucane przy zapisie.
 
 ### Aliasy własnego autora z innego edytora (np. `WordCraft User`)
 
-Jeśli wcześniej edytowałeś plik w innym edytorze (np. w WordCraft) bez ustawienia dokładnie takiego samego nazwiska jak `--author` w LexDocx, zmiany i komentarze mogą być podpisane domyślną nazwą (np. `WordCraft User`, `Author`, `Autor`, `Microsoft Office User`, `User`, `Użytkownik`) albo wariantem Twojego nazwiska (np. `Anna Nowak` zamiast `r.pr. Anna Nowak`, inna wielkość liter, brak polskich znaków lub inne odstępy).
+Jeśli wcześniej edytowałeś plik w innym edytorze (np. w WordCraft) bez ustawienia dokładnie takiego samego nazwiska jak `--author` w TropWord, zmiany i komentarze mogą być podpisane domyślną nazwą (np. `WordCraft User`, `Author`, `Autor`, `Microsoft Office User`, `User`, `Użytkownik`) albo wariantem Twojego nazwiska (np. `Anna Nowak` zamiast `r.pr. Anna Nowak`, inna wielkość liter, brak polskich znaków lub inne odstępy).
 
-- **Wykrywanie przy otwarciu i przed eksportem:** LexDocx wyświetla bursztynowy baner ostrzegawczy u góry okna oraz analogiczny blok ostrzeżenia w oknie **„Eksportuj dla klienta”** z dokładną liczbą otwartych zmian i komentarzy danego aliasu.
-- **Zawsze decyduje prawnik (nigdy po cichu):** bez potwierdzenia LexDocx traktuje wpisy tego aliasu jak zmiany innego autora — blokuje eksport czysty (`X.final.docx` / `X.final.pdf`), a komunikat odmowy wymienia wykryty alias i wskazuje sposób naprawy.
+- **Wykrywanie przy otwarciu i przed eksportem:** TropWord wyświetla bursztynowy baner ostrzegawczy u góry okna oraz analogiczny blok ostrzeżenia w oknie **„Eksportuj dla klienta”** z dokładną liczbą otwartych zmian i komentarzy danego aliasu.
+- **Zawsze decyduje prawnik (nigdy po cichu):** bez potwierdzenia TropWord traktuje wpisy tego aliasu jak zmiany innego autora — blokuje eksport czysty (`X.final.docx` / `X.final.pdf`), a komunikat odmowy wymienia wykryty alias i wskazuje sposób naprawy.
 - **Potwierdzenie i cofnięcie:** kliknięcie **„Traktuj „…” jako własnego autora”** (w banerze lub w oknie eksportu) zapisuje decyzję dla tego dokumentu w `X.asystent.session.json`. Potwierdzone aliasy są wyświetlane w oknie eksportu z przyciskiem **„Cofnij”**; po potwierdzeniu `X.klient.docx` przepisuje je na Twoje nazwisko (w zmianach śledzonych, komentarzach, wykazie osób i właściwościach pliku), `X.final.docx` / `X.final.pdf` przyjmuje je jako Twoje zmiany, a komentarze pod tym aliasem można oznaczać jako wewnętrzne. Zmiany rzeczywiście innych autorów (strony przeciwnej) pozostają zablokowane i nietykalne.
 - **Właściwości pliku (`docProps`):** niezależnie od potwierdzenia aliasu, eksporty `X.klient.docx` i `X.final.docx` czyszczą nazwę aplikacji `WordCraft` z `docProps/app.xml` oraz domyślne `WordCraft User` z `docProps/core.xml`.
 
@@ -267,7 +267,7 @@ Przyciski kategorii (**Wszystkie**, **Definicje**, **Odesłania**, **Cytowania**
 ### Ograniczenia edycji w oknie
 
 - **Treść główna i tabele** są w pełni edytowalne bezpośrednio na kartce.
-- **Nagłówki, stopki i przypisy są tylko do odczytu.** Dwuklik na nagłówku, stopce lub przypisie nie otwiera edycji i podświetla wskazówkę nad paskiem formatowania na czerwono. Aby zmienić treść nagłówka, stopki lub przypisu (albo rozstrzygnąć w nich zmiany śledzone), edytuj oryginał w zewnętrznym edytorze przed otwarciem w LexDocx.
+- **Nagłówki, stopki i przypisy są tylko do odczytu.** Dwuklik na nagłówku, stopce lub przypisie nie otwiera edycji i podświetla wskazówkę nad paskiem formatowania na czerwono. Aby zmienić treść nagłówka, stopki lub przypisu (albo rozstrzygnąć w nich zmiany śledzone), edytuj oryginał w zewnętrznym edytorze przed otwarciem w TropWord.
 - **Lista punktowana** jest wyłączona — zamiast niej korzystaj z **Listy numerowanej** (wpisanie `- ` lub `* ` na początku akapitu wstawia zwykły znak myślnika/gwiazdki ze spacją zamiast automatycznego punktora).
 - **Gdy w trakcie Twojego pisania napłyną zmiany Asystenta:** wpisane znaki są chwilowo buforowane (pasek statusu pokazuje *„Wczytywanie zmian Asystenta… To, co teraz wpiszesz, pojawi się w tekście zaraz po wczytaniu”*) i dopisywane automatycznie po wczytaniu. Jeśli akapit, w którym pisałeś, zniknął albo zmienił się tak, że nie można bezpiecznie wstawić tekstu w to samo miejsce, program nie wpisuje go w przypadkowym miejscu — pokazuje go w czerwonym pasku do skopiowania.
 
@@ -277,7 +277,7 @@ Przyciski kategorii (**Wszystkie**, **Definicje**, **Odesłania**, **Cytowania**
 
 Wszystkie pliki robocze i wynikowe powstają w katalogu sprawy obok oryginalnego dokumentu `X.docx` i przejmują jego nazwę bazową (`X`).
 
-| Nazwa pliku | Co to jest | Czy LexDocx go zmienia? | Czy wysyłać poza kancelarię? |
+| Nazwa pliku | Co to jest | Czy TropWord go zmienia? | Czy wysyłać poza kancelarię? |
 |---|---|---|---|
 | `X.docx` | Oryginał dokumentu (np. od klienta) | **Nigdy** (100% tylko do odczytu) | Tylko jeśli to Twoja własna wersja bazowa |
 | `X.asystent.docx` | Kopia robocza z propozycjami Asystenta i Twoimi poprawkami | Tak (zapis automatyczny i przycisk „Zapisz kopię”) | **Nie** (plik roboczy kancelarii) |
@@ -292,7 +292,7 @@ Wszystkie pliki robocze i wynikowe powstają w katalogu sprawy obok oryginalnego
 
 ## 5. Współpraca z asystentem AI przez MCP
 
-LexDocx nie ma wbudowanego czatu AI. Zamiast tego udostępnia lokalny serwer **MCP (`stdio`)**, do którego podłączają się Twoje programy AI — **Claude Desktop**, **Codex** lub **T3 Code** (także kilka wątków jednocześnie, bez konfliktu portów). Wszystkie propozycje asystenta trafiają przez lokalny Hub do otwartego okna dokumentu i wymagają Twojej decyzji.
+TropWord nie ma wbudowanego czatu AI. Zamiast tego udostępnia lokalny serwer **MCP (`stdio`)**, do którego podłączają się Twoje programy AI — **Claude Desktop**, **Codex** lub **T3 Code** (także kilka wątków jednocześnie, bez konfliktu portów). Wszystkie propozycje asystenta trafiają przez lokalny Hub do otwartego okna dokumentu i wymagają Twojej decyzji.
 
 W oknie **„Połączenie z asystentem”** (górny pasek) możesz w dowolnej chwili sprawdzić **„Ostatnie zdarzenia w historii dokumentu”** (które narzędzie było wywołane i czy zostało zastosowane, czy odrzucone).
 
@@ -300,7 +300,7 @@ W oknie **„Połączenie z asystentem”** (górny pasek) możesz w dowolnej ch
 
 | Narzędzie | Co robi (w języku prawnika) |
 |---|---|
-| `open_document` | Otwiera wskazany dokument `.docx` z katalogu sprawy w oknie LexDocx (oryginał pozostaje nietknięty; asystent nie może sam włączyć trybu „Własny projekt”). |
+| `open_document` | Otwiera wskazany dokument `.docx` z katalogu sprawy w oknie TropWord (oryginał pozostaje nietknięty; asystent nie może sam włączyć trybu „Własny projekt”). |
 | `inspect_document` | Odczytuje treść dokumentu, tabele, komentarze oraz aktualny numer rewizji, aby asystent znał dokładny tekst akapitów przed zaproponowaniem poprawek. Gdy dokument używa czcionek spoza zestawu PDF, zwraca dodatkowo listę `missingFonts` (czcionka, ewentualne `altName` i rodzina zastępcza), aby asystent mógł ostrzec prawnika przed eksportem PDF. |
 | `propose_edit` | Proponuje zmianę lub usunięcie konkretnego fragmentu tekstu w akapicie albo komórce tabeli jako zmianę śledzoną autora *Asystent* (z uzasadnieniem i podstawą prawną). Nie może edytować wewnątrz otwartej zmiany innego autora ani akapitu, w którym właśnie piszesz. |
 | `propose_insert_paragraph` | Wstawia nowy akapit lub klauzulę po wskazanym akapicie jako zmianę śledzoną autora *Asystent*. |
@@ -311,14 +311,14 @@ W oknie **„Połączenie z asystentem”** (górny pasek) możesz w dowolnej ch
 
 ### Flaga „do sprawdzenia” (`verification`)
 
-Jeśli propozycja lub komentarz asystenta powołuje się na przepis prawa, orzeczenie, akt UE lub interpretację, LexDocx oznacza to miejsce etykietą **„do sprawdzenia”**. Flaga znika wyłącznie wtedy, gdy asystent (np. przez narzędzia weryfikujące z Tropu) przekaże niepustą listę sprawdzeń, w której każde sprawdzenie ma wynik pozytywny (rejestr: `found`, cytat: `checked_found`, obowiązywanie: `in_force`). W każdym innym przypadku flaga pozostaje widoczna i blokuje zbiorczą akceptację oraz przypomina o weryfikacji przed eksportem.
+Jeśli propozycja lub komentarz asystenta powołuje się na przepis prawa, orzeczenie, akt UE lub interpretację, TropWord oznacza to miejsce etykietą **„do sprawdzenia”**. Flaga znika wyłącznie wtedy, gdy asystent (np. przez narzędzia weryfikujące z Tropu) przekaże niepustą listę sprawdzeń, w której każde sprawdzenie ma wynik pozytywny (rejestr: `found`, cytat: `checked_found`, obowiązywanie: `in_force`). W każdym innym przypadku flaga pozostaje widoczna i blokuje zbiorczą akceptację oraz przypomina o weryfikacji przed eksportem.
 
 ### Co się dzieje przy nieznanym wyniku wywołania
 
 Jeżeli podczas wywołania narzędzia MCP połączenie z Hubem zostanie przerwane lub upłynie czas oczekiwania **po** wysłaniu żądania:
 - Narzędzia bezpieczne dla treści (`inspect_document`, `run_legal_audit`, `open_document`) mogą zostać automatycznie ponowione raz.
 - **Pięć narzędzi zmieniających dokument** (`propose_edit`, `propose_insert_paragraph`, `propose_comment`, `apply_typography`, `save_working_copy`) **nigdy nie jest ponawianych automatycznie**, aby uniknąć zdublowania poprawki lub komentarza.
-- Zamiast ponawiać, LexDocx zwraca asystentowi wyraźną odmowę:
+- Zamiast ponawiać, TropWord zwraca asystentowi wyraźną odmowę:
   > *„Wynik wywołania „…” jest nieznany: … Nie ponowiono wywołania automatycznie. Wywołaj inspect_document, aby sprawdzić, czy zmiana została zastosowana, zanim spróbujesz ponownie.”*
 
 ---
@@ -329,13 +329,13 @@ Jeżeli podczas wywołania narzędzia MCP połączenie z Hubem zostanie przerwan
 |---|---|
 | **„Nie można uruchomić sesji”** → *„Brak sesji z lokalnym Hubem MCP. Otwórz adres wypisany przez Hub przy starcie (z fragmentem #token=…) albo wypisz nowy poleceniem „lex-docx-mcp --print-url”.”* | Otwarto sam adres `http://127.0.0.1:<port>/` bez ważnego ciasteczka sesji albo użyto wygasłego (starszego niż 10 min) lub już zużytego tokena. Wygeneruj świeży adres poleceniem `lex-docx-mcp --print-url --no-open` i wklej go do przeglądarki. |
 | *„Hub został uruchomiony ponownie i nie rozpoznaje tej karty (sesja przeglądarki wygasła). Otwórz nowy adres z #token=… wypisany przez Hub albo poleceniem „lex-docx-mcp --print-url”.”* | Sesja wygasła (po 12 godzinach) albo Hub został uruchomiony na innym katalogu spraw. Pobierz nowy jednorazowy adres poleceniem `lex-docx-mcp --print-url --no-open`. |
-| *„Brak połączenia z Hubem LexDocx; ponawiam połączenie i uwierzytelnienie. Zmiany z okna zapiszą się po odzyskaniu połączenia.”* | Hub został zamknięty lub chwilowo nie odpowiada. Uruchom Hub ponownie na tym samym porcie i katalogu spraw — karta sama odzyska połączenie. |
-| *„Wykryto zewnętrzną zmianę / Nie zapisano: plik „…” zmienił się na dysku poza LexDocx od ostatniego odczytu lub zapisu przez LexDocx (sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku)…”* | Plik zmodyfikował inny program (np. Word lub WordCraft). LexDocx celowo nic nie nadpisał. Na czerwonym banerze wybierz **„Przeładuj z dysku”**, **„Porównaj z wersją na dysku (redline)”** albo **„Zignoruj i zapisz jako kopię”**. |
+| *„Brak połączenia z Hubem TropWord; ponawiam połączenie i uwierzytelnienie. Zmiany z okna zapiszą się po odzyskaniu połączenia.”* | Hub został zamknięty lub chwilowo nie odpowiada. Uruchom Hub ponownie na tym samym porcie i katalogu spraw — karta sama odzyska połączenie. |
+| *„Wykryto zewnętrzną zmianę / Nie zapisano: plik „…” zmienił się na dysku poza TropWord od ostatniego odczytu lub zapisu przez TropWord (sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku)…”* | Plik zmodyfikował inny program (np. Word lub WordCraft). TropWord celowo nic nie nadpisał. Na czerwonym banerze wybierz **„Przeładuj z dysku”**, **„Porównaj z wersją na dysku (redline)”** albo **„Zignoruj i zapisz jako kopię”**. |
 | *„Eksport czysty (.final.docx) jest zablokowany: pozostały otwarte zmiany innych autorów…”* | W dokumencie zostały nierozstrzygnięte poprawki strony przeciwnej albo zmiany zapisane pod innym wariantem Twojego nazwiska / domyślną nazwą z innego edytora (np. `WordCraft User`). Dla cudzych zmian przyjmij lub odrzuć każdą zmianę (pojedynczo lub przyciskiem dla autora). Jeśli komunikat wskazuje wykryty alias Twojego nazwiska, kliknij **„Traktuj „…” jako własnego autora”** w banerze lub w oknie eksportu. |
-| *„Wykryto autora „…” … Bez Twojego potwierdzenia LexDocx traktuje te wpisy jak zmiany innego autora…”* | W dokumencie są otwarte zmiany lub komentarze podpisane domyślną nazwą innego edytora (np. `WordCraft User`, `Author`) albo wariantem Twojego nazwiska (np. bez tytułu `r.pr.`). Jeśli to Twoje poprawki, kliknij **„Traktuj „…” jako własnego autora”**, aby odblokować eksport czysty i przepisać je na Twoje nazwisko w `X.klient.docx`. Jeśli to wpisy innej osoby, zostaw je niepotwierdzone. |
+| *„Wykryto autora „…” … Bez Twojego potwierdzenia TropWord traktuje te wpisy jak zmiany innego autora…”* | W dokumencie są otwarte zmiany lub komentarze podpisane domyślną nazwą innego edytora (np. `WordCraft User`, `Author`) albo wariantem Twojego nazwiska (np. bez tytułu `r.pr.`). Jeśli to Twoje poprawki, kliknij **„Traktuj „…” jako własnego autora”**, aby odblokować eksport czysty i przepisać je na Twoje nazwisko w `X.klient.docx`. Jeśli to wpisy innej osoby, zostaw je niepotwierdzone. |
 | *„Plik „…” już istnieje w katalogu roboczym…”* | Zabezpieczenie przed przypadkowym nadpisaniem gotowego pliku wynikowego (`.klient.docx`, `.final.docx`, `.final.pdf` lub `.redline.docx`). Zaznacz pole **„Nadpisz istniejący plik …”** w oknie dialogowym i kliknij przycisk eksportu lub porównania ponownie. |
 | *„Odmowa zapisu PDF: w wygenerowanym pliku brakuje … akapitu/akapitów z dokumentu (…). Plik PDF nie został zapisany.”* | Twarda odmowa: kontrola wykryła, że w wygenerowanym PDF zginął fragment tekstu. Tego komunikatu nie można obejść. Zapisz wersję czystą jako `X.final.docx` i wygeneruj PDF z zewnętrznego edytora, a następnie sprawdź wydruk. |
 | *„Nie opuszczono dokumentu: poprawek z okna nie udało się zapisać w Hubie…”* lub czerwony pasek konfliktu z przyciskami **„Pobierz moją wersję (.docx)”** / **„Przenieś moje poprawki do nowej wersji”** / **„Wczytaj wersję z Hubu”** | W czasie Twojej edycji wersja w Hubie się zmieniła albo zapis nie dotarł do Huba. Skorzystaj z **„Przenieś moje poprawki do nowej wersji”**, a gdy zmiany dotyczą tego samego akapitu — pobierz kopię zapasową przyciskiem **„Pobierz moją wersję (.docx)”** i przepisz rozbieżny fragment ręcznie. |
 | *„Hub na porcie … pracuje na katalogu „…”, a podano --workspace „…”.”* | Na wskazanym porcie działa już Hub dla innej sprawy. Uruchom drugi Hub na innym porcie (np. `--port 3105`) albo zamknij poprzedni Hub. |
-| *„Nie znaleziono w pliku komentarzy oznaczonych jako wewnętrzne (liczba: …). Eksport dla drugiej strony jest zablokowany…”* | Komentarz oznaczony wcześniej jako wewnętrzny zniknął z pliku (np. po edycji poza LexDocx). Kliknij **„Zdejmij oznaczenie”** w czerwonym komunikacie w prawym panelu i w razie potrzeby oznacz właściwy komentarz ponownie. |
-| *„Wykryto zewnętrzną edycję kopii roboczej „…” między sesjami LexDocx (porównano sumę sha256 pliku na dysku z polem workingSha256 w zapisie sesji)…”* | Kopia robocza `X.asystent.docx` była zapisana poza LexDocx (np. w WordCraft). Program nie przypisał uzasadnień ani weryfikacji po przenumerowanych `w:id`, lecz dopasował je po treści zmian; zmiany niejednoznaczne lub bez odpowiednika zostały oznaczone jako **„do sprawdzenia”**. Przejrzyj oznaczone zmiany ręcznie, a po sprawdzeniu zapisz kopię przyciskiem **„Zapisz kopię”**, aby uaktualnić pieczęć `workingSha256`. |
+| *„Nie znaleziono w pliku komentarzy oznaczonych jako wewnętrzne (liczba: …). Eksport dla drugiej strony jest zablokowany…”* | Komentarz oznaczony wcześniej jako wewnętrzny zniknął z pliku (np. po edycji poza TropWord). Kliknij **„Zdejmij oznaczenie”** w czerwonym komunikacie w prawym panelu i w razie potrzeby oznacz właściwy komentarz ponownie. |
+| *„Wykryto zewnętrzną edycję kopii roboczej „…” między sesjami TropWord (porównano sumę sha256 pliku na dysku z polem workingSha256 w zapisie sesji)…”* | Kopia robocza `X.asystent.docx` była zapisana poza TropWord (np. w WordCraft). Program nie przypisał uzasadnień ani weryfikacji po przenumerowanych `w:id`, lecz dopasował je po treści zmian; zmiany niejednoznaczne lub bez odpowiednika zostały oznaczone jako **„do sprawdzenia”**. Przejrzyj oznaczone zmiany ręcznie, a po sprawdzeniu zapisz kopię przyciskiem **„Zapisz kopię”**, aby uaktualnić pieczęć `workingSha256`. |

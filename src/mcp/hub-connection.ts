@@ -218,7 +218,7 @@ export async function resolveHub(options: McpOptions): Promise<HubDescriptor> {
   if (found.kind === 'mismatch') throw mismatchError(found);
   if (!options.workspace) {
     throw new Error(
-      `Nie znaleziono działającego huba LexDocx (sprawdzono pliki hub-<port>.json w ${hubStateDir()}` +
+      `Nie znaleziono działającego huba TropWord (sprawdzono pliki hub-<port>.json w ${hubStateDir()}` +
       `${options.port ? ` dla portu ${options.port}` : ''}). ` +
       'Podaj --workspace <katalog spraw>, aby hub uruchomił się automatycznie, albo uruchom go ręcznie (npm run dev).'
     );

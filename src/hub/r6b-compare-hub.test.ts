@@ -83,7 +83,7 @@ test('R6b-01 .redline.docx is a derived artifact with role „porównanie wersji
       message:
         'nie zastosowano: nazwa pliku „Umowa.redline.docx” kończy się na „.redline.docx” ' +
         '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter; zawartości pliku nie otwierano). ' +
-        'LexDocx zapisuje takie pliki jako porównanie wersji (redline), więc to nie jest oryginał. ' +
+        'TropWord zapisuje takie pliki jako porównanie wersji (redline), więc to nie jest oryginał. ' +
         'Oryginał „Umowa.docx” leży w tym samym katalogu; otwórz go.',
     },
   );
@@ -99,7 +99,7 @@ test('R6b-01 .redline.docx is a derived artifact with role „porównanie wersji
       message:
         'nie zastosowano: nazwa pliku „Sama.REDLINE.DOCX” kończy się na „.REDLINE.DOCX” ' +
         '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter; zawartości pliku nie otwierano). ' +
-        'LexDocx zapisuje takie pliki jako porównanie wersji (redline), więc to nie jest oryginał. ' +
+        'TropWord zapisuje takie pliki jako porównanie wersji (redline), więc to nie jest oryginał. ' +
         'W tym samym katalogu nie ma pliku „Sama.docx”, który byłby oryginałem; wskaż oryginał.',
     },
   );
@@ -109,7 +109,7 @@ test('R6b-01 .redline.docx is a derived artifact with role „porównanie wersji
       message:
         'nie zapisano: nazwa pliku „Umowa.redline.docx” kończy się na „.redline.docx” ' +
         '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter). ' +
-        'LexDocx zapisuje takie pliki jako porównanie wersji (redline), więc wgranie pod tą nazwą mogłoby ją zastąpić; ' +
+        'TropWord zapisuje takie pliki jako porównanie wersji (redline), więc wgranie pod tą nazwą mogłoby ją zastąpić; ' +
         'plik nie został zapisany. Zmień nazwę wgrywanego pliku.',
     },
   );

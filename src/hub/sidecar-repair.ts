@@ -420,7 +420,7 @@ export function repairChangeReasonsOnExternalEdit(input: RepairSidecarInput): Re
   const unmatchedStoredCount = storedItems.length - usedStored.size + unfingerprintedStoredCount;
 
   const baseSentence =
-    `Wykryto zewnętrzną edycję kopii roboczej „${workingFileName}” między sesjami LexDocx ` +
+    `Wykryto zewnętrzną edycję kopii roboczej „${workingFileName}” między sesjami TropWord ` +
     `(porównano sumę sha256 pliku na dysku z polem workingSha256 w zapisie sesji).`;
 
   let detailSentence: string;

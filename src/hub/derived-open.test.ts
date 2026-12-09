@@ -24,7 +24,7 @@ const roles: Record<string, string> = {
 function expectedRefusal(fileName: string, suffix: string, stem: string, originalExists: boolean): string {
   return `nie zastosowano: nazwa pliku „${fileName}” kończy się na „${suffix}” ` +
     '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter; zawartości pliku nie otwierano). ' +
-    `LexDocx zapisuje takie pliki jako ${roles[suffix.toLowerCase()]}, więc to nie jest oryginał. ` +
+    `TropWord zapisuje takie pliki jako ${roles[suffix.toLowerCase()]}, więc to nie jest oryginał. ` +
     (originalExists
       ? `Oryginał „${stem}.docx” leży w tym samym katalogu; otwórz go.`
       : `W tym samym katalogu nie ma pliku „${stem}.docx”, który byłby oryginałem; wskaż oryginał.`);

@@ -531,12 +531,12 @@ testOnOoxml('F18 resolves paired moves as one decision and names unsupported mov
   const { docId, snapshot } = await hub.openDocument('Bez_pary.docx');
   assert.equal(snapshot.trackedChanges.length, 1);
   const [unpaired] = snapshot.trackedChanges;
-  assert.equal(unpaired.resolutionMessage, 'LexDocx nie może rozstrzygnąć tej zmiany.');
+  assert.equal(unpaired.resolutionMessage, 'TropWord nie może rozstrzygnąć tej zmiany.');
   const result = await hub.resolveChange(docId, unpaired.changeId, 'accept');
   assert.deepEqual(result.result, { status: 'rejected', reason: unpaired.resolutionMessage });
   assert.deepEqual(hub.getDecisionLog(docId), []);
   await assert.rejects(() => hub.exportForClient(docId, 'clean'), {
-    message: 'Eksport czysty (.final.docx) jest zablokowany: pozostały otwarte zmiany innych autorów (liczba zmian: 1, autorzy: Anna Nowak). Miejsce poza treścią główną: Stopka 2. Liczba zmian, których LexDocx nie może rozstrzygnąć: 1. Miejsce: Stopka 2.',
+    message: 'Eksport czysty (.final.docx) jest zablokowany: pozostały otwarte zmiany innych autorów (liczba zmian: 1, autorzy: Anna Nowak). Miejsce poza treścią główną: Stopka 2. Liczba zmian, których TropWord nie może rozstrzygnąć: 1. Miejsce: Stopka 2.',
   });
 });
 
@@ -687,7 +687,7 @@ testOnOoxml('F19 reports an unresolved split field without touching a different 
   const [plain, begin, otherAuthor] = snapshot.trackedChanges;
   const single = await hub.resolveChange(docId, begin.changeId, 'reject');
   assert.equal(single.result.status, 'rejected');
-  assert.equal(single.decisionMessage, 'LexDocx nie może rozstrzygnąć tej zmiany. Miejsce zmiany Stopka 1.');
+  assert.equal(single.decisionMessage, 'TropWord nie może rozstrzygnąć tej zmiany. Miejsce zmiany Stopka 1.');
   assert.deepEqual(single.snapshot.trackedChanges, snapshot.trackedChanges);
   assert.deepEqual(hub.getDecisionLog(docId), []);
 
@@ -861,9 +861,9 @@ testOnOoxml('G2 preserves foreign moves and their range markers when editing adj
   assert.ok(xml.includes(destination));
   const rejected = await hub.resolveChange(docId, move.changeId, 'accept');
   assert.equal(rejected.result.status, 'rejected');
-  assert.equal(rejected.decisionMessage, 'LexDocx nie może rozstrzygnąć tej zmiany. Miejsce zmiany p_001 / p_002.');
+  assert.equal(rejected.decisionMessage, 'TropWord nie może rozstrzygnąć tej zmiany. Miejsce zmiany p_001 / p_002.');
   await assert.rejects(() => hub.exportForClient(docId, 'clean'), {
-    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba zmian, których LexDocx nie może rozstrzygnąć: 1. Miejsce: p_001 / p_002.',
+    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba zmian, których TropWord nie może rozstrzygnąć: 1. Miejsce: p_001 / p_002.',
   });
 });
 
@@ -1041,7 +1041,7 @@ test('F19b clean export strips supported markers by the configured author', asyn
   assert.doesNotMatch(xml, /customXmlInsRange/);
   const { docId: orphanDocId } = await hub.openDocument('Bez_pary.docx');
   await assert.rejects(() => hub.exportForClient(orphanDocId, 'clean'), {
-    message: 'Zmiana w miejscu Treść główna (wstawiona kontrolka treści) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.',
+    message: 'Zmiana w miejscu Treść główna (wstawiona kontrolka treści) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.',
   });
 });
 
@@ -1353,14 +1353,14 @@ testOnOoxml('H4 client export blocks an Asystent author attribute introduced aft
   });
   // Since T4 the export refuses this before the leak scan, naming the element and attribute.
   await assert.rejects(() => hub.exportForClient(docId, 'redline', 'Autor Testowy'), {
-    message: 'Eksport dla klienta jest zablokowany. W części pakietu word/document.xml atrybut w:author elementu w:r zawiera tożsamość „Asystent”, której LexDocx nie zamienia przy eksporcie.',
+    message: 'Eksport dla klienta jest zablokowany. W części pakietu word/document.xml atrybut w:author elementu w:r zawiera tożsamość „Asystent”, której TropWord nie zamienia przy eksporcie.',
   });
   assert.equal(fs.existsSync(path.join(dir, 'Test.klient.docx')), false);
 });
 
 function h5DeletedControlMessage(location: string, kind: string): string {
   const label = kind === 'Del' ? 'usunięta kontrolka treści' : 'przeniesiona kontrolka treści';
-  return `Zmiana w miejscu ${location} (${label}) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
+  return `Zmiana w miejscu ${location} (${label}) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
 }
 
 test('H5 leaves deleted and moved content controls untouched', { timeout: 180_000 }, async (t) => {
@@ -1692,7 +1692,7 @@ test('J8 one unresolved place or package part uses the singular label', async (t
   await writeSyntheticDocument(dir, 'J8-czesc.docx', '<w:p><w:r><w:t>Umowa</w:t></w:r></w:p>', { 'word/settings.xml': part });
   const onePart = await hub.openDocument('J8-czesc.docx');
   await assert.rejects(() => hub.exportForClient(onePart.docId, 'clean'), {
-    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba części pakietu z nierozstrzygniętą zmianą kontrolki treści: 1. Część: word/settings.xml. LexDocx nie potrafi bezpiecznie rozstrzygnąć tej zmiany w tej części — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.',
+    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba części pakietu z nierozstrzygniętą zmianą kontrolki treści: 1. Część: word/settings.xml. TropWord nie potrafi bezpiecznie rozstrzygnąć tej zmiany w tej części — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.',
   });
   await writeSyntheticDocument(dir, 'J8-czesci.docx', '<w:p><w:r><w:t>Umowa</w:t></w:r></w:p>', {
     'word/settings.xml': part,
@@ -1701,7 +1701,7 @@ test('J8 one unresolved place or package part uses the singular label', async (t
   });
   const twoParts = await hub.openDocument('J8-czesci.docx');
   await assert.rejects(() => hub.exportForClient(twoParts.docId, 'clean'), {
-    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba części pakietu z nierozstrzygniętą zmianą kontrolki treści: 2. Części: word/settings.xml, word/webSettings.xml. LexDocx nie potrafi bezpiecznie rozstrzygnąć tych zmian w tych częściach — otwórz plik w Wordzie, przyjmij lub odrzuć te zmiany i wczytaj plik ponownie.',
+    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba części pakietu z nierozstrzygniętą zmianą kontrolki treści: 2. Części: word/settings.xml, word/webSettings.xml. TropWord nie potrafi bezpiecznie rozstrzygnąć tych zmian w tych częściach — otwórz plik w Wordzie, przyjmij lub odrzuć te zmiany i wczytaj plik ponownie.',
   });
 });
 
@@ -2014,7 +2014,7 @@ testOnOoxml('K7 a blocked content control is explained once, in plain Polish, an
   const dir = makeTempWorkspace();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const hub = new LexDocxHubService(dir, 'Autor Testowy', pinnedEngine());
-  const sentence = 'Zmiana w miejscu Nagłówek 1 (usunięta kontrolka treści) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.';
+  const sentence = 'Zmiana w miejscu Nagłówek 1 (usunięta kontrolka treści) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.';
   const header = `<w:hdr ${f19Namespace}><w:customXmlDelRangeStart w:id="1" w:author="${f19Author}"/><w:p><w:r><w:t>Nagłówek</w:t></w:r></w:p><w:customXmlDelRangeEnd w:id="1"/></w:hdr>`;
   await writeSyntheticDocument(dir, 'K7-naglowek.docx', '<w:p><w:r><w:t>Umowa</w:t></w:r></w:p>', { 'word/header1.xml': header });
   const opened = await hub.openDocument('K7-naglowek.docx');
@@ -2043,12 +2043,12 @@ testOnOoxml('K7 a blocked content control is explained once, in plain Polish, an
   });
   const glossaryDoc = await hub.openDocument('K7-glosariusz.docx');
   await assert.rejects(() => hub.exportForClient(glossaryDoc.docId, 'clean'), {
-    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba części pakietu z nierozstrzygniętą zmianą kontrolki treści: 1. Część: word/glossary/document.xml. LexDocx nie potrafi bezpiecznie rozstrzygnąć tej zmiany w tej części — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.',
+    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba części pakietu z nierozstrzygniętą zmianą kontrolki treści: 1. Część: word/glossary/document.xml. TropWord nie potrafi bezpiecznie rozstrzygnąć tej zmiany w tej części — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.',
   });
 });
 
 function l1Blocked(location: string, kind: string) {
-  return `Zmiana w miejscu ${location} (${kind}) blokuje plik .final.docx, bo LexDocx nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
+  return `Zmiana w miejscu ${location} (${kind}) blokuje plik .final.docx, bo TropWord nie rozstrzyga takich zmian — otwórz plik w Wordzie, przyjmij lub odrzuć tę zmianę i wczytaj plik ponownie.`;
 }
 
 function l1Sdt(id: number, inner: string) {
@@ -2496,7 +2496,7 @@ testOnOoxml('M1 rejecting a split field does not delete a peer insertion that ho
     const before = l1EffectiveBytes(opened.model.originalPath, opened.model.workingPath);
     const rejected = await hub.resolveChange(opened.docId, change.changeId, 'reject');
     assert.equal(rejected.result.status, 'rejected', `${place} ${kind}`);
-    assert.equal(rejected.result.reason, 'LexDocx nie może rozstrzygnąć tej zmiany.', `${place} ${kind}`);
+    assert.equal(rejected.result.reason, 'TropWord nie może rozstrzygnąć tej zmiany.', `${place} ${kind}`);
     assert.doesNotMatch(rejected.result.reason, /w:[A-Za-z]|customXml|sdt/, `${place} ${kind}`);
     assert.deepEqual(l1EffectiveBytes(opened.model.originalPath, opened.model.workingPath), before, `${place} ${kind}`);
     assert.match(await f19cPartXml(opened.model.originalPath, part), new RegExp(marker), `${place} ${kind}`);

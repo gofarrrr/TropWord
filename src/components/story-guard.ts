@@ -193,7 +193,7 @@ export const FOREIGN_PART_MESSAGE = (parts: string[] | null) => {
   const stories = parts.filter((name) => !isCommentPartName(name));
   const tail = 'Porównano pakiet, który okno miało wysłać, z kopią w Hubie. Twoja treść została w oknie; cofnij tę zmianę, a następna poprawka zapisze się normalnie.';
   if (comments.length > 0 && stories.length === 0) {
-    return `Nie zapisano poprawek w Hubie: zapis zmieniałby, przenosił albo usuwał komentarz innego autora lub Asystenta (jego treść, autora, datę, inicjały, miejsce w tekście, wątek albo identyfikator; ${comments.join(', ')}). W oknie możesz dodawać, zmieniać i usuwać tylko własne komentarze i odpowiedzi; cudze komentarze są tylko do odczytu, a cały wątek komentarzy Asystenta usuwa się w panelu LexDocx. ${tail}`;
+    return `Nie zapisano poprawek w Hubie: zapis zmieniałby, przenosił albo usuwał komentarz innego autora lub Asystenta (jego treść, autora, datę, inicjały, miejsce w tekście, wątek albo identyfikator; ${comments.join(', ')}). W oknie możesz dodawać, zmieniać i usuwać tylko własne komentarze i odpowiedzi; cudze komentarze są tylko do odczytu, a cały wątek komentarzy Asystenta usuwa się w panelu TropWord. ${tail}`;
   }
   return `Nie zapisano poprawek w Hubie: zapis zmieniałby nagłówki, stopki, przypisy lub komentarze (${parts.join(', ')}), a w tym oknie są one tylko do odczytu (własne komentarze prawnika są wyjątkiem). ${tail}`;
 };

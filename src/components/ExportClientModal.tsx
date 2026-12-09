@@ -513,7 +513,7 @@ export function ExportClientModal({
                       ? 'Ta wersja jest gotowa do pobrania.'
                       : 'Przyjmuje zmiany własne i Asystenta oraz usuwa komentarze robocze.'}
                     {!result && isCleanHardBlocked && (
-                      <> Eksport jest zablokowany, gdy zostaje otwarta zmiana innego autora albo zmiana, której LexDocx nie potrafi rozstrzygnąć.</>
+                      <> Eksport jest zablokowany, gdy zostaje otwarta zmiana innego autora albo zmiana, której TropWord nie potrafi rozstrzygnąć.</>
                     )}
                   </p>
                 </div>

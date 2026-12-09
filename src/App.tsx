@@ -896,7 +896,7 @@ export default function App() {
     const expectedOutputName = `${model.fileName.replace(/\.docx$/i, '')}.redline.docx`;
     setDiskCompare({
       target,
-      sessionLabel: `${model.fileName} (sesja w LexDocx, rev. ${model.docRevision})`,
+      sessionLabel: `${model.fileName} (sesja w TropWord, rev. ${model.docRevision})`,
       diskLabel: `${externalChange.fileName} (wersja na dysku — ${target})`,
       expectedOutputName,
     });
@@ -1022,7 +1022,7 @@ export default function App() {
   if (loading) {
     return (
       <div className="h-screen flex items-center justify-center bg-chrome text-ui text-muted">
-        Łączenie z lokalnym Hubem LexDocx MCP…
+        Łączenie z lokalnym Hubem TropWord…
       </div>
     );
   }
@@ -1110,7 +1110,7 @@ export default function App() {
         <div role="status" data-testid="hub-connection" className="shrink-0 px-4 lg:px-6 py-2 text-label border-b border-danger-strong bg-danger-soft text-danger">
           {connectionState === 'session-lost'
             ? SESSION_LOST_MESSAGE
-            : 'Brak połączenia z Hubem LexDocx; ponawiam połączenie i uwierzytelnienie. Zmiany z okna zapiszą się po odzyskaniu połączenia.'}
+            : 'Brak połączenia z Hubem TropWord; ponawiam połączenie i uwierzytelnienie. Zmiany z okna zapiszą się po odzyskaniu połączenia.'}
         </div>
       )}
 

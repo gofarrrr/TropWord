@@ -38,7 +38,7 @@
 
 Prosimy **nie otwierać publicznych zgłoszeń (Issues)** dla niezałatanych luk bezpieczeństwa.
 
-- **Preferowany i jedyny kanał zgłoszeń poufnych:** zakładka **Security → Advisories → Report a vulnerability** w repozytorium GitHub ([GitHub Private Vulnerability Reporting](https://github.com/gofarrrr/tropword/security/advisories/new)).
+- **Preferowany i jedyny kanał zgłoszeń poufnych:** zakładka **Security → Advisories → Report a vulnerability** w repozytorium GitHub ([GitHub Private Vulnerability Reporting](https://github.com/gofarrrr/TropWord/security/advisories/new)).
 
 ### Co zawrzeć w zgłoszeniu
 
@@ -57,4 +57,4 @@ Prosimy **nie otwierać publicznych zgłoszeń (Issues)** dla niezałatanych luk
 - **Local secret storage:** Hub discovery (`hub-<port>.json`) and hashed browser session records (`browser-sessions-<port>.json`) are stored in `~/.lex-docx-mcp/` (`LEX_HUB_STATE_DIR`) with `0700`/`0600` permissions and UID verification on POSIX, never inside `--workspace` or `dist/`.
 - **Workspace isolation & document safety:** All workspace file access is validated via `realpath` (`resolveSandboxPath`); originals (`X.docx`) are read-only; client exports run an automated leak scan for assistant identity, metadata, and hidden text (`w:vanish`).
 - **Out of scope:** Compromise of the same OS user account, manually exposing the Hub beyond loopback via proxies/tunnels, and data handling by external MCP AI clients configured by the user.
-- **Reporting:** Please report vulnerabilities privately via [GitHub Private Vulnerability Reporting](https://github.com/gofarrrr/tropword/security/advisories/new) (`Security → Advisories → Report a vulnerability`). Never include real client documents; use minimal synthetic reproducers only.
+- **Reporting:** Please report vulnerabilities privately via [GitHub Private Vulnerability Reporting](https://github.com/gofarrrr/TropWord/security/advisories/new) (`Security → Advisories → Report a vulnerability`). Never include real client documents; use minimal synthetic reproducers only.

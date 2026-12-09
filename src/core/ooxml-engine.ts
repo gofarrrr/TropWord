@@ -441,7 +441,7 @@ function parseParagraphXml(
     rawPPrXml,
     rawParagraphOpenXml: paragraph && pXml.slice(paragraph.start, paragraph.openEnd).replace(/\/>$/, '>'),
     paragraphRewriteBlocker: paragraphRewriteBlocker
-      ? `Nie można przepisać akapitu ${anchorId}. LexDocx wykrył ${paragraphRewriteBlocker}.` : undefined,
+      ? `Nie można przepisać akapitu ${anchorId}. TropWord wykrył ${paragraphRewriteBlocker}.` : undefined,
     hasAutoNumbering,
     numId,
     ilvl,

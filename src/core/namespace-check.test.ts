@@ -52,7 +52,7 @@ test('R4c the sentence names the part, the namespace and both prefixes; many fin
   assert.equal(
     namespaceBindingMessage(one),
     'Eksport zablokowany. W części pakietu docProps/core.xml przestrzeń nazw „http://purl.org/dc/elements/1.1/” jest przypisana do prefiksu „x” zamiast „dc”. ' +
-    'LexDocx sprawdza tożsamość autora tylko w plikach z typowymi prefiksami Worda, LibreOffice i Google Docs, więc nie wyeksportuje tego pliku. Zapisz dokument w Wordzie lub LibreOffice i spróbuj ponownie.',
+    'TropWord sprawdza tożsamość autora tylko w plikach z typowymi prefiksami Worda, LibreOffice i Google Docs, więc nie wyeksportuje tego pliku. Zapisz dokument w Wordzie lub LibreOffice i spróbuj ponownie.',
   );
   const rebound = namespaceBindingProblems('word/document.xml', '<w:p xmlns:w="urn:example:other"/>');
   assert.match(namespaceBindingMessage(rebound), /prefiks „w” jest przypisany do innej przestrzeni nazw \(„urn:example:other”\) niż zwykle \(„http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main”\)\./);

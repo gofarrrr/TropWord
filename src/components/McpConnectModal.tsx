@@ -103,12 +103,12 @@ export function McpConnectModal({
   const [runningId, setRunningId] = useState<string | null>(null);
   const [lastOutput, setLastOutput] = useState<{ tool: string; result: unknown } | null>(null);
 
-  const binPath = '<ścieżka-do-lexdocx>/bin/lex-docx-mcp.mjs';
+  const binPath = '<ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs';
 
   const claudeConfig = JSON.stringify(
     {
       mcpServers: {
-        'lex-docx': {
+        tropword: {
           command: 'node',
           args: [
             binPath,
@@ -126,7 +126,7 @@ export function McpConnectModal({
     2
   );
 
-  const codexConfig = `[mcp_servers.lex-docx]
+  const codexConfig = `[mcp_servers.tropword]
 command = "node"
 args = [
   "${binPath}",

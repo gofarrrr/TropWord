@@ -284,7 +284,7 @@ export async function createServer({
       if (process.platform !== 'win32') fs.chmodSync(tmp, 0o600);
       fs.renameSync(tmp, target);
     } catch (error) {
-      console.error(`[LexDocx Hub] Nie zapisano sesji okna w ${stateDir} (po restarcie huba okno poprosi o nowy adres): ${error instanceof Error ? error.message : error}`);
+      console.error(`[TropWord Hub] Nie zapisano sesji okna w ${stateDir} (po restarcie huba okno poprosi o nowy adres): ${error instanceof Error ? error.message : error}`);
     }
   };
   const newBrowserSession = (): string => {
@@ -1059,7 +1059,7 @@ export async function createServer({
   const uiBuilt = fs.existsSync(path.join(uiRoot, 'index.html'));
   if (serveUi && !dev && !uiBuilt) {
     // The API (and thus MCP, headless) keeps working; only the browser page is missing.
-    console.warn(`[LexDocx Hub] Nie znaleziono zbudowanego interfejsu (${path.join(uiRoot, 'index.html')}). Zbuduj go poleceniem „npm run build”.`);
+    console.warn(`[TropWord Hub] Nie znaleziono zbudowanego interfejsu (${path.join(uiRoot, 'index.html')}). Zbuduj go poleceniem „npm run build”.`);
   }
   const vite = serveUi && dev
     ? await (await import('vite')).createServer({
@@ -1311,7 +1311,7 @@ async function startServer() {
     }, stateDir);
     descriptorWritten = true;
   } catch (error) {
-    console.error(`[LexDocx Hub] Nie zapisano pliku odnajdywania huba w ${stateDir}: ${error instanceof Error ? error.message : error}`);
+    console.error(`[TropWord Hub] Nie zapisano pliku odnajdywania huba w ${stateDir}: ${error instanceof Error ? error.message : error}`);
   }
   const removeDescriptor = () => {
     if (descriptorWritten) removeHubDescriptor(boundPort, process.pid, stateDir);
@@ -1325,21 +1325,21 @@ async function startServer() {
     });
   }
   const urlHost = host === '::1' ? '[::1]' : host;
-  console.log(`[LexDocx Hub] Listening on http://${urlHost}:${boundPort} (workspace: ${workspace})`);
+  console.log(`[TropWord Hub] Listening on http://${urlHost}:${boundPort} (workspace: ${workspace})`);
   const openBrowser = !cli.noOpen && process.env.LEX_NO_OPEN !== '1';
   if (cli.noPrintToken) {
-    console.log('[LexDocx Hub] Adres z jednorazowym tokenem nie jest wypisywany do dziennika; nowy adres wypisze „lex-docx-mcp --print-url”.');
+    console.log('[TropWord Hub] Adres z jednorazowym tokenem nie jest wypisywany do dziennika; nowy adres wypisze „lex-docx-mcp --print-url”.');
     if (openBrowser) openInBrowser(launchUrl());
   } else {
     const url = launchUrl();
-    console.log(`[LexDocx Hub] Otwórz w przeglądarce (adres jednorazowy, ważny 10 min): ${url}`);
+    console.log(`[TropWord Hub] Otwórz w przeglądarce (adres jednorazowy, ważny 10 min): ${url}`);
     if (openBrowser) openInBrowser(url);
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   startServer().catch((err) => {
-    console.error('[LexDocx Hub] Fatal startup error:', err);
+    console.error('[TropWord Hub] Fatal startup error:', err);
     process.exit(1);
   });
 }

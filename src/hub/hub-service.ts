@@ -214,7 +214,7 @@ function flaggedAcceptanceMessage(changes: ReadonlyArray<{ verifications?: Citat
 
 const threadFingerprintsMissingMessage = 'Wybór wątków komentarzy nie zawiera odcisków ich treści (pole includeAssistantCommentFingerprints). Otwórz okno eksportu i wybierz wątki jeszcze raz.';
 const threadChangedMessage = (id: string): string => `Wątek komentarzy zmienił się po wyborze (identyfikator ${id}): treść lub autorzy komentarzy są inni niż wtedy, gdy go wybrano (sprawdzono odcisk treści wątku). Otwórz okno eksportu i wybierz jeszcze raz.`;
-const needsFolioMessage = (what: string): string => `${what} jest dostępne tylko w silniku folio: silnik ooxml zapisuje komentarze bez trwałego identyfikatora akapitu (w14:paraId), więc po zapisie nie da się ich pewnie rozpoznać. Uruchom LexDocx z silnikiem folio (LEXDOCX_ENGINE=folio); nic się nie zmieniło.`;
+const needsFolioMessage = (what: string): string => `${what} jest dostępne tylko w silniku folio: silnik ooxml zapisuje komentarze bez trwałego identyfikatora akapitu (w14:paraId), więc po zapisie nie da się ich pewnie rozpoznać. Uruchom TropWord z silnikiem folio (LEXDOCX_ENGINE=folio); nic się nie zmieniło.`;
 const internalMarkLostMessage = (previews: readonly string[]): string => `Komentarz oznaczony jako wewnętrzny nie został odnaleziony w pliku (liczba takich komentarzy: ${previews.length}; początek: ${previews.map((preview) => `„${preview || '(bez tekstu)'}”`).join(', ')}). Po przenumerowaniu lub zmianie tekstu nie da się go jednoznacznie odróżnić od innych komentarzy, więc nie przeniosłem oznaczenia na żaden inny komentarz. Zdejmij stare oznaczenie (pole lostInternalMarks w snapshocie, ten sam identyfikator w setCommentInternal z internal: false) i oznacz ten komentarz ponownie; do tego czasu eksport ze zmianami jest zablokowany, żeby komentarz nie trafił do drugiej strony.`;
 
 const confirmationWithoutIdsMessage = 'Potwierdzenie nie wskazuje zmian do sprawdzenia ani wersji dokumentu. Otwórz okno eksportu i potwierdź jeszcze raz.';
@@ -984,7 +984,7 @@ export class LexDocxHubService {
    * Never creates `.asystent.docx` / `.asystent.session.json`, never registers a session, never writes to disk.
    */
   async getRedlinePreview(relativePath: string): Promise<RedlinePreviewData> {
-    if (this.closed) throw new Error('Hub LexDocx jest zamknięty; podgląd porównania jest niedostępny.');
+    if (this.closed) throw new Error('Hub TropWord jest zamknięty; podgląd porównania jest niedostępny.');
     const { fullPath, fileName, stat } = this.resolveRedlinePreviewPath(relativePath);
     const rawBytes = fs.readFileSync(fullPath);
     try {
@@ -1022,7 +1022,7 @@ export class LexDocxHubService {
    * Never writes to disk.
    */
   async getRedlinePreviewBytes(relativePath: string): Promise<{ fileName: string; bytes: Uint8Array }> {
-    if (this.closed) throw new Error('Hub LexDocx jest zamknięty; podgląd porównania jest niedostępny.');
+    if (this.closed) throw new Error('Hub TropWord jest zamknięty; podgląd porównania jest niedostępny.');
     const { fullPath, fileName } = this.resolveRedlinePreviewPath(relativePath);
     const rawBytes = fs.readFileSync(fullPath);
     try {
@@ -1046,7 +1046,7 @@ export class LexDocxHubService {
       throw new Error(
         `nie zapisano: nazwa pliku „${safeName}” kończy się na „${derived.actual}” ` +
         '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter). ' +
-        `LexDocx zapisuje takie pliki jako ${derived.role}, więc wgranie pod tą nazwą mogłoby ją zastąpić; ` +
+        `TropWord zapisuje takie pliki jako ${derived.role}, więc wgranie pod tą nazwą mogłoby ją zastąpić; ` +
         'plik nie został zapisany. Zmień nazwę wgrywanego pliku.'
       );
     }
@@ -1190,7 +1190,7 @@ export class LexDocxHubService {
       throw new Error(
         `nie zastosowano: nazwa pliku „${fileName}” kończy się na „${derived.actual}” ` +
         '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter; zawartości pliku nie otwierano). ' +
-        `LexDocx zapisuje takie pliki jako ${derived.role}, więc to nie jest oryginał. ` +
+        `TropWord zapisuje takie pliki jako ${derived.role}, więc to nie jest oryginał. ` +
         (originalExists
           ? `Oryginał „${derived.stem}.docx” leży w tym samym katalogu; otwórz go.`
           : `W tym samym katalogu nie ma pliku „${derived.stem}.docx”, który byłby oryginałem; wskaż oryginał.`)
@@ -2569,7 +2569,7 @@ export class LexDocxHubService {
       if (explained.length > 0) throw new Error(explained.join(' '));
       const unresolvedLocations = [...new Set(unresolved.map((change) => change.locationLabel))].sort();
       const places = unresolvedLocations.length === 1 ? 'Miejsce' : 'Miejsca';
-      const unresolvedMessage = `Liczba zmian, których LexDocx nie może rozstrzygnąć: ${unresolved.length}. ${places}: ${unresolvedLocations.join(', ')}.`;
+      const unresolvedMessage = `Liczba zmian, których TropWord nie może rozstrzygnąć: ${unresolved.length}. ${places}: ${unresolvedLocations.join(', ')}.`;
       if (unresolved.some((change) => !foreignChanges.includes(change))) {
         throw new Error(`Eksport czysty (.final.docx) jest zablokowany. ${unresolvedMessage}`);
       }
@@ -3803,7 +3803,7 @@ export class LexDocxHubService {
 
     return {
       ok: true,
-      leftFileName: `${captured.originalFileName} (sesja w LexDocx)`,
+      leftFileName: `${captured.originalFileName} (sesja w TropWord)`,
       rightFileName: `${captured.diskFileName} (wersja na dysku)`,
       outputFileName,
       outputPath,
@@ -3970,7 +3970,7 @@ export class LexDocxHubService {
       // chose earlier (kept in the case file or in memory).
       const opened = await this.openDocument(filePath, 'review');
       const modeNotice = args.mode === 'draft' && opened.mode !== 'draft'
-        ? `Nie zmieniono trybu: tryb „draft” (bez śledzenia zmian) włącza wyłącznie prawnik w oknie LexDocx; dokument jest w trybie „${opened.mode}”.`
+        ? `Nie zmieniono trybu: tryb „draft” (bez śledzenia zmian) włącza wyłącznie prawnik w oknie TropWord; dokument jest w trybie „${opened.mode}”.`
         : undefined;
       this.appendLog(opened.docId, {
         tool: 'open_document',
@@ -4315,7 +4315,7 @@ export class LexDocxHubService {
             : 'new_changes_only';
         if (scope === 'full_clean_no_track_changes' && model.mode !== 'draft') {
           // Checked: only the scope and the document's mode, which only the lawyer switches (A20 / PROP-11).
-          const reason = `nie zastosowano: typografia całego dokumentu bez śledzenia zmian (full_clean_no_track_changes) wymaga trybu „draft”, który włącza wyłącznie prawnik w oknie LexDocx; dokument jest w trybie „${model.mode}”.`;
+          const reason = `nie zastosowano: typografia całego dokumentu bez śledzenia zmian (full_clean_no_track_changes) wymaga trybu „draft”, który włącza wyłącznie prawnik w oknie TropWord; dokument jest w trybie „${model.mode}”.`;
           this.appendLog(docId, { tool: 'apply_typography', status: 'rejected', summary: 'Nie zastosowano typografii.', reason });
           return { status: 'rejected', reason, updatedSegments: 0, docRevision: model.docRevision };
         }
@@ -4535,7 +4535,7 @@ export class LexDocxHubService {
       if (change === null) return;
       throw new ExportOutputExistsError(
         outputFileName,
-        `Plik „${outputFileName}” już istnieje w katalogu roboczym i zmienił się na dysku poza LexDocx od ostatniego eksportu (sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku); nie nadpisano go. Potwierdź nadpisanie (overwrite: true), aby zapisać nowy plik.`,
+        `Plik „${outputFileName}” już istnieje w katalogu roboczym i zmienił się na dysku poza TropWord od ostatniego eksportu (sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku); nie nadpisano go. Potwierdź nadpisanie (overwrite: true), aby zapisać nowy plik.`,
       );
     }
     throw new ExportOutputExistsError(

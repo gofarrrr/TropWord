@@ -129,7 +129,7 @@ export function namespaceBindingMessage(problems: readonly NamespaceBindingProbl
   if (unreadable) return describeProblem(unreadable);
   const named = problems.slice(0, 3).map(describeProblem).join(' ');
   const more = problems.length > 3 ? ` Liczba dalszych miejsc: ${problems.length - 3}.` : '';
-  return `Eksport zablokowany. ${named}${more} LexDocx sprawdza tożsamość autora tylko w plikach z typowymi prefiksami Worda, LibreOffice i Google Docs, więc nie wyeksportuje tego pliku. Zapisz dokument w Wordzie lub LibreOffice i spróbuj ponownie.`;
+  return `Eksport zablokowany. ${named}${more} TropWord sprawdza tożsamość autora tylko w plikach z typowymi prefiksami Worda, LibreOffice i Google Docs, więc nie wyeksportuje tego pliku. Zapisz dokument w Wordzie lub LibreOffice i spróbuj ponownie.`;
 }
 
 /**

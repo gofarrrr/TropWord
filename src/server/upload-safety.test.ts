@@ -29,7 +29,7 @@ const roles: Record<string, string> = {
 function derivedRefusal(fileName: string, ending: string): string {
   return `nie zapisano: nazwa pliku „${fileName}” kończy się na „${ending}” ` +
     '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter). ' +
-    `LexDocx zapisuje takie pliki jako ${roles[ending.toLowerCase()]}, więc wgranie pod tą nazwą mogłoby ją zastąpić; ` +
+    `TropWord zapisuje takie pliki jako ${roles[ending.toLowerCase()]}, więc wgranie pod tą nazwą mogłoby ją zastąpić; ` +
     'plik nie został zapisany. Zmień nazwę wgrywanego pliku.';
 }
 
