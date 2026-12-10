@@ -490,7 +490,7 @@ export function InspectorPanel({
             <div
               role="group"
               aria-label="Zakres przeglądu"
-              className="inline-flex flex-nowrap items-center gap-0.5 p-0.5 bg-selected/65 rounded-ui min-w-0"
+              className="inline-flex flex-nowrap items-center gap-0.5 p-0.5 bg-surface rounded-ui min-w-0"
             >
               <button
                 type="button"
@@ -499,7 +499,7 @@ export function InspectorPanel({
                 onClick={() => setScope('assistant')}
                 className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'assistant'
-                    ? 'bg-card text-heading shadow-2xs'
+                    ? 'bg-paper text-heading'
                     : 'text-muted hover:text-ink'
                 }`}
               >
@@ -518,7 +518,7 @@ export function InspectorPanel({
                 data-testid="filter-needs-attention"
                 className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'needs_attention'
-                    ? 'bg-card text-heading shadow-2xs'
+                    ? 'bg-paper text-heading'
                     : 'text-muted hover:text-ink'
                 }`}
               >
@@ -532,7 +532,7 @@ export function InspectorPanel({
                 onClick={() => setScope('all')}
                 className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'all'
-                    ? 'bg-card text-heading shadow-2xs'
+                    ? 'bg-paper text-heading'
                     : 'text-muted hover:text-ink'
                 }`}
               >
@@ -771,14 +771,10 @@ export function InspectorPanel({
                     data-change-id={change.changeId}
                     data-selected={isSelected ? 'true' : 'false'}
                     aria-current={isSelected ? 'true' : undefined}
-                    className={`px-3 py-2.5 rounded-ui border transition-all ${
+                    className={`px-3 py-2.5 rounded-ui border transition-colors ${
                       isSelected
-                        ? isAssistant
-                          ? 'bg-card border-edge border-l-[3px] border-l-check-dot shadow-xs ring-1 ring-ink/10'
-                          : 'bg-card border-edge border-l-[3px] border-l-ink shadow-xs ring-1 ring-ink/10'
-                        : isAssistant
-                          ? 'bg-card/65 hover:bg-card border-rule border-l-2 border-l-check-dot/50'
-                          : 'bg-card/55 hover:bg-card border-rule'
+                        ? 'bg-surface border-edge'
+                        : 'bg-paper hover:bg-surface border-rule'
                     }`}
                   >
                     {/* Gdzie + Autor + Flag */}
@@ -1121,8 +1117,8 @@ export function InspectorPanel({
                   onClick={() => setAuditFilter(tab.key as 'all' | AuditCheckType)}
                   className={`px-2 py-0.5 text-[11px] leading-4 font-medium rounded-full border transition-colors tabular-nums whitespace-nowrap ${
                     auditFilter === tab.key
-                      ? 'bg-card text-heading border-edge shadow-2xs'
-                      : 'bg-transparent text-muted border-transparent hover:bg-selected/70 hover:text-ink'
+                      ? 'bg-primary text-on-primary border-primary'
+                      : 'bg-paper text-muted border-rule hover:bg-surface hover:text-ink'
                   }`}
                 >
                   {tab.label} ({tab.count})
@@ -1208,14 +1204,6 @@ export function InspectorPanel({
                       ? 'bg-check-dot'
                       : 'bg-neutral-dot';
 
-                const accentBorder = isGap
-                  ? 'border-l-gap-dot'
-                  : isProblem
-                    ? 'border-l-danger-dot'
-                    : isCheck
-                      ? 'border-l-check-dot'
-                      : 'border-l-transparent';
-
                 return (
                   <button
                     key={finding.id}
@@ -1223,7 +1211,7 @@ export function InspectorPanel({
                     data-audit-finding-id={finding.id}
                     data-audit-category={finding.category}
                     onClick={() => onJumpToAnchor(finding.anchorId)}
-                    className={`w-full text-left px-3 py-2.5 border border-rule border-l-2 ${accentBorder} rounded-ui bg-card hover:bg-surface transition-colors block`}
+                    className="w-full text-left px-3 py-2.5 border border-rule rounded-ui bg-paper hover:bg-surface transition-colors block"
                   >
                     <div className="flex items-center justify-between gap-2 text-meta">
                       <div className="flex items-center gap-1.5 min-w-0">

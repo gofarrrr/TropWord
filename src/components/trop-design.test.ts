@@ -325,3 +325,12 @@ test('Trop design guard: WCAG AA contrast ratio (>= 4.5) for core Light and Dark
     );
   }
 });
+
+test('Trop design guard: no invented thick colored left-edge card stripes in components', () => {
+  const forbiddenStripe = /\b(?:border-l-[234]|border-l-\[|border-l-(?:check|gap|danger|confirm|ink))/;
+  for (const file of walkSourceFiles(join(SRC_DIR, 'components')).filter((f) => f.endsWith('.tsx'))) {
+    const content = readFileSync(file, 'utf8');
+    const match = forbiddenStripe.exec(content);
+    assert.equal(match, null, `Non-Trop colored left accent stripe "${match?.[0]}" found in ${file}`);
+  }
+});
