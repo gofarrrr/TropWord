@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatLocalDateTime } from './format-local-date';
 import {
   AlertTriangle,
@@ -336,6 +336,25 @@ export function ExportClientModal({
       setIsExporting(false);
     }
   };
+
+  const outcomeRef = useRef<HTMLDivElement | null>(null);
+  const outcomeKey = [
+    error ?? '',
+    docxExistsResult ? `docxExists:${docxExistsResult.outputFileName ?? ''}` : '',
+    pdfHardRefusal ? `pdfRefusal:${pdfHardRefusal.code}` : '',
+    pdfExistsResult ? `pdfExists:${pdfExistsResult.outputFileName ?? ''}` : '',
+    pdfWarningResult ? `pdfWarn:${pdfWarningResult.warningConfirmation?.fingerprint ?? 'unbound'}` : '',
+    pdfSuccess ? `pdfOk:${pdfSuccess.outputFileName}` : '',
+    result ? `docxOk:${result.outputFileName}` : '',
+  ].join('|');
+
+  useEffect(() => {
+    if (!outcomeKey.replace(/\|/g, '')) return;
+    const node = outcomeRef.current;
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [outcomeKey]);
 
   const handleExportPdfClick = async (overrides: { warningConfirmation?: PdfWarningConfirmation; overwrite?: boolean } = {}) => {
     if (!canProceed || !onExportPdf || mode !== 'clean') return;
@@ -855,6 +874,7 @@ export function ExportClientModal({
               </div>
             )}
 
+            <div ref={outcomeRef} className="space-y-4">
             {error && (
               <p className="text-label text-danger bg-danger-soft border border-danger-strong rounded-ui px-3 py-2">
                 {error}
@@ -900,9 +920,9 @@ export function ExportClientModal({
               </div>
             )}
 
-            {/* R6c: PDF warnings (unencodable glyphs and/or header/footer overlap) with explicit „Zapisz mimo to” */}
+            {/* R6c: PDF warnings (unencodable glyphs, missing PDF fonts and/or header/footer overlap); action button is pinned in footer */}
             {pdfWarningResult && (
-              <div role="alert" className="p-4 bg-check-soft border border-check-strong rounded-ui space-y-3 text-label text-check">
+              <div role="alert" className="p-4 bg-check-soft border border-check-strong rounded-ui space-y-2 text-label text-check">
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-check shrink-0 mt-0.5" aria-hidden="true" />
                   <div className="space-y-1.5">
@@ -913,20 +933,6 @@ export function ExportClientModal({
                       <p key={msg}>{msg}</p>
                     ))}
                   </div>
-                </div>
-                <div className="flex items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    disabled={!canProceed || !pdfWarningResult.warningConfirmation}
-                    onClick={() =>
-                      void handleExportPdfClick({
-                        warningConfirmation: pdfWarningResult.warningConfirmation,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-label font-medium text-on-primary bg-check hover:bg-primary rounded-ui transition-colors disabled:opacity-50"
-                  >
-                    <span>{isExportingPdf ? 'Zapisywanie PDF…' : 'Zapisz mimo to'}</span>
-                  </button>
                 </div>
               </div>
             )}
@@ -1028,6 +1034,7 @@ export function ExportClientModal({
                 </div>
               </div>
             )}
+            </div>
           </div>
 
           {/* Pinned Footer Buttons */}
@@ -1054,15 +1061,31 @@ export function ExportClientModal({
               </span>
             </button>
             {mode === 'clean' && onExportPdf && (
-              <button
-                type="button"
-                disabled={!canProceed || (Boolean(pdfExistsResult) && !pdfOverwrite)}
-                onClick={() => void handleExportPdfClick()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-label font-medium text-ink bg-paper hover:bg-selected border border-rule rounded-ui transition-colors disabled:text-muted disabled:bg-surface"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{isExportingPdf ? 'Zapisywanie PDF…' : 'Zapisz PDF'}</span>
-              </button>
+              pdfWarningResult ? (
+                <button
+                  type="button"
+                  disabled={!canProceed || !pdfWarningResult.warningConfirmation}
+                  onClick={() =>
+                    void handleExportPdfClick({
+                      warningConfirmation: pdfWarningResult.warningConfirmation,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-label font-medium text-on-primary bg-check hover:bg-primary rounded-ui transition-colors disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isExportingPdf ? 'Zapisywanie PDF…' : 'Zapisz mimo to'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canProceed || (Boolean(pdfExistsResult) && !pdfOverwrite)}
+                  onClick={() => void handleExportPdfClick()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-label font-medium text-ink bg-paper hover:bg-selected border border-rule rounded-ui transition-colors disabled:text-muted disabled:bg-surface"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isExportingPdf ? 'Zapisywanie PDF…' : 'Zapisz PDF'}</span>
+                </button>
+              )
             )}
           </div>
         </form>

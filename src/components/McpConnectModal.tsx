@@ -169,7 +169,7 @@ args = [
         <div className="px-6 py-4 border-b border-rule flex items-center justify-between gap-4 shrink-0">
           <div>
             <h2 id="mcp-modal-title" className="text-dialog-title font-medium text-heading">
-              Połączenie MCP i diagnostyka kolejki FIFO
+              Połączenie z asystentem AI (MCP)
             </h2>
             <p className="text-label text-muted mt-0.5">
               Lokalny hub obsługuje wiele sesji przez stdio. Połączenie nie wymaga kluczy API.
@@ -215,7 +215,7 @@ args = [
           {tab === 'runner' ? (
             <>
               <p className="text-label text-muted leading-relaxed">
-                „Wywołaj narzędzie” wysyła żądanie do kolejki FIFO lokalnego huba
+                „Wywołaj narzędzie” wysyła żądanie do lokalnego Huba
                 (<code className="font-mono">POST /api/mcp/call</code>). Edytor synchronizuje się
                 na bieżąco przez WebSocket.
               </p>
@@ -350,7 +350,7 @@ args = [
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-ink">
-                    T3 Code (wiele wątków bez EADDRINUSE)
+                    T3 Code (wiele wątków na jednym porcie)
                   </span>
                   <button
                     type="button"

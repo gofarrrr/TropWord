@@ -4,7 +4,7 @@
 
 > **Dokument żywy.** Opisuje to, co program robi naprawdę dziś. Każda zmiana w projekcie, która zmienia sposób pracy (nowy przycisk, nowy plik wynikowy, nowa blokada, nowa runda z listy „Czego jeszcze nie ma”), musi w tym samym commicie poprawić tę ściągę. Zasada jest zapisana w `AGENTS.md`.
 >
-> Ostatnia aktualizacja: 2026-12-09 (publikacja open-source pod nazwą **TropWord** na licencji Apache-2.0 — dawna nazwa robocza *LexDocx*, bez zmian w kontrakcie plików; stan po rundach R-WC1/R-WC4, R-UX1, R-WC2, R-UX2, R-WC5, R-PDF-F, R-AUD-PL, R-WC3, R6 B3, R-WC6 oraz R6 podgląd `.redline.docx` tylko do odczytu w oknie).
+> Ostatnia aktualizacja: 2026-12-10 (publikacja open-source pod nazwą **TropWord** na licencji Apache-2.0 — dawna nazwa robocza *LexDocx*, bez zmian w kontrakcie plików; stan po rundach R-WC1–R-WC6, R-UX1/R-UX2, R-PDF-F, R-AUD-PL, R6 B3, R6 podgląd `.redline.docx` oraz poprawkach QA: przypięte potwierdzenie „Zapisz mimo to” w stopce eksportu PDF i automatyczne zwijanie prawego panelu przy kolumnie komentarzy).
 
 ## Zanim zaczniesz: jedna sprawa, jeden folder, numerowane wersje
 

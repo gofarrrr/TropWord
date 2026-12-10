@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import type { DocumentModel } from './types';
 import { serializeModelToDocxBuffer } from './ooxml-engine';
 
@@ -995,10 +996,110 @@ export function buildSampleBipContractModel(): DocumentModel {
   };
 }
 
+/**
+ * Upgrades legacy `[reply:<id>] ` demo comment markers into native Word threaded comments
+ * (`w14:paraId` in `word/comments.xml` + `w15:paraIdParent` in `word/commentsExtended.xml`)
+ * so the Folio comments sidebar renders threaded replies cleanly without literal `[reply:1]`.
+ */
+async function upgradeDemoCommentsToWordThreads(bytes: Uint8Array): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(bytes);
+  const commentsFile = zip.file('word/comments.xml');
+  if (!commentsFile) return bytes;
+  const originalCommentsXml = await commentsFile.async('string');
+  if (!originalCommentsXml.includes('[reply:')) return bytes;
+
+  const commentIdToParaId = new Map<string, string>();
+  const extendedRows: Array<{ paraId: string; parentCommentId?: string }> = [];
+  let seq = 0;
+
+  let upgradedCommentsXml = originalCommentsXml.replace(
+    /<w:comments\b([^>]*)>/,
+    (match, attrs: string) =>
+      /xmlns:w14=/.test(attrs)
+        ? match
+        : `<w:comments${attrs} xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">`,
+  );
+
+  upgradedCommentsXml = upgradedCommentsXml.replace(
+    /<w:comment\b([^>]*)>([\s\S]*?)<\/w:comment>/g,
+    (_full, attrs: string, inner: string) => {
+      seq += 1;
+      const paraId = (0x10000000 + seq).toString(16).toUpperCase();
+      const idMatch = /\bw:id="([^"]+)"/.exec(attrs);
+      const commentId = idMatch?.[1] ?? String(seq);
+      commentIdToParaId.set(commentId, paraId);
+
+      let parentCommentId: string | undefined;
+      const cleanedInner = inner.replace(
+        /(<w:t\b[^>]*>)\s*\[reply:([^\]]+)\]\s*/,
+        (_tFull, openTag: string, parentId: string) => {
+          parentCommentId = parentId;
+          return openTag;
+        },
+      );
+      extendedRows.push({ paraId, parentCommentId });
+
+      const withParaId = cleanedInner.replace(
+        /<w:p(\s|>)/,
+        (_pMatch, suffix: string) => `<w:p w14:paraId="${paraId}"${suffix}`,
+      );
+      return `<w:comment${attrs}>${withParaId}</w:comment>`;
+    },
+  );
+
+  const extendedXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
+    `<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">` +
+    extendedRows
+      .map(({ paraId, parentCommentId }) => {
+        const parentParaId = parentCommentId ? commentIdToParaId.get(parentCommentId) : undefined;
+        return parentParaId
+          ? `<w15:commentEx w15:paraId="${paraId}" w15:paraIdParent="${parentParaId}" w15:done="0"/>`
+          : `<w15:commentEx w15:paraId="${paraId}" w15:done="0"/>`;
+      })
+      .join('') +
+    `</w15:commentsEx>`;
+
+  zip.file('word/comments.xml', upgradedCommentsXml);
+  zip.file('word/commentsExtended.xml', extendedXml);
+
+  const relsFile = zip.file('word/_rels/document.xml.rels');
+  if (relsFile) {
+    const relsXml = await relsFile.async('string');
+    if (!relsXml.includes('commentsExtended.xml')) {
+      zip.file(
+        'word/_rels/document.xml.rels',
+        relsXml.replace(
+          '</Relationships>',
+          `<Relationship Id="rIdCommentsExtended" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>`,
+        ),
+      );
+    }
+  }
+
+  const ctFile = zip.file('[Content_Types].xml');
+  if (ctFile) {
+    const ctXml = await ctFile.async('string');
+    if (!ctXml.includes('/word/commentsExtended.xml')) {
+      zip.file(
+        '[Content_Types].xml',
+        ctXml.replace(
+          '</Types>',
+          `<Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/></Types>`,
+        ),
+      );
+    }
+  }
+
+  return await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
 export async function generateSampleDocxBytes(): Promise<
   Array<{ fileName: string; bytes: Uint8Array }>
 > {
-  const itBytes = await serializeModelToDocxBuffer(buildSampleItContractModel());
+  const itBytes = await upgradeDemoCommentsToWordThreads(
+    await serializeModelToDocxBuffer(buildSampleItContractModel()),
+  );
   const ndaBytes = await serializeModelToDocxBuffer(buildSampleNdaContractModel());
   const bipBytes = await serializeModelToDocxBuffer(buildSampleBipContractModel());
   return [

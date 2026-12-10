@@ -32,6 +32,19 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
+export function redlineChangePlaceholder(change: TrackedChangeSummary): string | null {
+  if (change.oldText || change.newText) return null;
+  const base = trackedChangePlaceholder(change);
+  if (base) return base;
+  if (change.kind === 'insert_paragraph') {
+    return 'Wstawienie nowego akapitu';
+  }
+  if (change.kind === 'edit') {
+    return 'Zmiana znacznika akapitu lub formatowania';
+  }
+  return 'Usunięcie znacznika lub pustego fragmentu';
+}
+
 export function RedlinePreviewPanel({
   fileName,
   trackedChanges,
@@ -207,7 +220,7 @@ export function RedlinePreviewPanel({
         ) : (
           visibleChanges.map((change) => {
             const isSelected = change.changeId === activeChangeId;
-            const placeholder = !change.oldText && !change.newText ? trackedChangePlaceholder(change) : null;
+            const placeholder = redlineChangePlaceholder(change);
             return (
               <button
                 key={change.changeId}

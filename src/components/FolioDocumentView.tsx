@@ -71,6 +71,8 @@ interface Props {
   onNotice(message: string, kind?: 'info' | 'error'): void;
   /** R3h: the window's input choke point is listening (the app's connecting-screen counter can stop). */
   onInputGuard?(): void;
+  /** Reports when Folio's comments sidebar opens/switches surface ('drawer' | 'column') or closes (null). */
+  onCommentsSidebarSurfaceChange?(surface: 'drawer' | 'column' | null): void;
 }
 
 /** The part of folio's ProseMirror view the window uses (the document is immutable: a new object on every change). */
@@ -299,7 +301,7 @@ const sameDoc = (a: unknown, b: unknown) => a === b || (!!a && !!b && (a as PmNo
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(function FolioDocumentView(
-  { docId, mode = 'review', lawyerAuthor, onNotice, onInputGuard },
+  { docId, mode = 'review', lawyerAuthor, onNotice, onInputGuard, onCommentsSidebarSurfaceChange },
   handle,
 ) {
   const editorRef = useRef<DocxEditorRef>(null);
@@ -323,8 +325,44 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
   const [view, setView] = useState<SyncView>({ status: 'saved', conflict: null, revision: 0 });
   const onInputGuardRef = useRef(onInputGuard);
   onInputGuardRef.current = onInputGuard;
+  const onCommentsSurfaceRef = useRef(onCommentsSidebarSurfaceChange);
+  onCommentsSurfaceRef.current = onCommentsSidebarSurfaceChange;
   const noticeRef = useRef(onNotice);
   noticeRef.current = onNotice;
+
+  useEffect(() => {
+    const root = wrapper.current;
+    if (!root || typeof MutationObserver === 'undefined') return;
+    let last: 'drawer' | 'column' | null = null;
+    const readSurface = (): 'drawer' | 'column' | null => {
+      const aside = root.querySelector('.docx-comments-sidebar');
+      if (!aside) return null;
+      const surface = aside.getAttribute('data-folio-comments-surface');
+      return surface === 'drawer' ? 'drawer' : 'column';
+    };
+    const emitIfChanged = () => {
+      const next = readSurface();
+      if (next !== last) {
+        last = next;
+        onCommentsSurfaceRef.current?.(next);
+      }
+    };
+    emitIfChanged();
+    const observer = new MutationObserver(emitIfChanged);
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-folio-comments-surface'],
+    });
+    return () => {
+      observer.disconnect();
+      if (last !== null) {
+        last = null;
+        onCommentsSurfaceRef.current?.(null);
+      }
+    };
+  }, [initial]);
   /** R3n D3a: input held during an assistant operation, typed when the hold ends (R3o B2: with where it was typed). */
   const held = useRef<HeldItem[]>([]);
   /** R3o B2: held text that could not be typed where it was typed (shown for copying, never typed elsewhere). */

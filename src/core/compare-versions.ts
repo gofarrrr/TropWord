@@ -1429,6 +1429,23 @@ function resolvePolicies(openChanges?: OpenChangesPolicy | OpenChangesPerSide): 
  * Core comparison implementation with injectable diff runner (used by tests to verify every
  * post-check refusal path on adversarial mutant outputs).
  */
+export function formatCompareEngineError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/DocxDiff comparison failed\s*-\s*empty result/i.test(raw)) {
+    return (
+      'Silnik porównania nie potrafił zestawić tych dwóch plików w bieżącej konfiguracji (zwrócił pusty wynik). ' +
+      'Jeśli w plikach są otwarte zmiany i wybrano „zachowaj je jako zmiany”, wybierz zamiast tego „przyjmij je” albo „odrzuć je” i porównaj ponownie.'
+    );
+  }
+  if (/DocxDiff comparison failed/i.test(raw)) {
+    return (
+      'Silnik porównania nie potrafił zestawić tych dwóch plików. ' +
+      'Jeśli dokumenty mają otwarte zmiany, wybierz „przyjmij je” albo „odrzuć je” przed porównaniem i spróbuj ponownie.'
+    );
+  }
+  return `Silnik porównania zgłosił błąd: ${raw}.`;
+}
+
 export async function compareVersionsWith(
   left: Uint8Array,
   right: Uint8Array,
@@ -1562,7 +1579,7 @@ export async function compareVersionsWith(
     return {
       ok: false,
       code: 'compare_engine_failed',
-      reason: `Silnik porównania zgłosił błąd: ${err instanceof Error ? err.message : String(err)}.`,
+      reason: formatCompareEngineError(err),
     };
   }
 

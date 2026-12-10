@@ -98,6 +98,9 @@ export default function App() {
 
   const [isAcceptingAllAi, setIsAcceptingAllAi] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const autoCollapsedSidebarForCommentsRef = useRef(false);
+  const sidebarOpenRef = useRef(sidebarOpen);
+  sidebarOpenRef.current = sidebarOpen;
   const [inspectorTab, setInspectorTab] = useState<'changes' | 'audit'>('changes');
   const [highlightedAnchorId, setHighlightedAnchorId] = useState<string | null>(null);
   const [activeChangeId, setActiveChangeId] = useState<string | null>(null);
@@ -958,6 +961,23 @@ export default function App() {
    * R6: opens a `.redline.docx` file in read-only preview without creating `.asystent.*` or a session.
    * When leaving the live Folio editor, flushes pending edits first via `leave()` so no typing is lost.
    */
+  const handleCommentsSidebarSurfaceChange = useCallback((surface: 'drawer' | 'column' | null) => {
+    if (surface === 'drawer') {
+      if (sidebarOpenRef.current) {
+        autoCollapsedSidebarForCommentsRef.current = true;
+        setSidebarOpen(false);
+      }
+    } else if (surface === null && autoCollapsedSidebarForCommentsRef.current) {
+      autoCollapsedSidebarForCommentsRef.current = false;
+      setSidebarOpen(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!externalChange) return;
+    setNotice((prev) => (prev?.kind === 'info' ? null : prev));
+  }, [externalChange]);
+
   const handleOpenRedlinePreview = async (relativePath: string) => {
     const seq = ++redlineSeq.current;
     const leavingEditor = !redlinePreview && ui === 'folio' ? folioRef.current : null;
@@ -986,7 +1006,8 @@ export default function App() {
         resetCompareOutcome();
         setIsComparing(false);
       }
-      notify(`Podgląd porównania (tylko do odczytu): ${preview.fileName}`);
+      autoCollapsedSidebarForCommentsRef.current = false;
+      setNotice(null);
     } catch (err) {
       if (seq === redlineSeq.current) leavingEditor?.unfreeze(true);
       const msg = err instanceof Error ? err.message : 'Nie udało się otworzyć podglądu porównania.';
@@ -1068,7 +1089,10 @@ export default function App() {
         }}
         onSaveWorkingCopy={handleSaveWorkingCopy}
         onOpenExportModal={() => setShowExportModal(true)}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleSidebar={() => {
+          autoCollapsedSidebarForCommentsRef.current = false;
+          setSidebarOpen((v) => !v);
+        }}
       />
 
       {redlinePreview && (
@@ -1256,7 +1280,7 @@ export default function App() {
           </Suspense>
         ) : ui === 'folio' ? (
           <Suspense fallback={<div className="flex-1 p-6 text-label">Wczytywanie edytora…</div>}>
-            <FolioDocumentView key={`${model.docId}:${reloadNonce}`} ref={folioRef} docId={model.docId} mode={model.mode} lawyerAuthor={defaultAuthor} onNotice={notify} onInputGuard={() => setInputGuarded(true)} />
+            <FolioDocumentView key={`${model.docId}:${reloadNonce}`} ref={folioRef} docId={model.docId} mode={model.mode} lawyerAuthor={defaultAuthor} onNotice={notify} onInputGuard={() => setInputGuarded(true)} onCommentsSidebarSurfaceChange={handleCommentsSidebarSurfaceChange} />
           </Suspense>
         ) : (
         <DocumentSheet

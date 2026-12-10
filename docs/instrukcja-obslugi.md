@@ -4,7 +4,7 @@ Przewodnik po programie dla prawnika: jak uruchomić **TropWord** (dawna nazwa r
 
 > **Dokument żywy.** Opisuje funkcje programu w obecnym stanie. Każda zmiana w kodzie wpływająca na sposób obsługi (przycisk, zakładka, skrót, eksport, komunikat) wymaga aktualizacji tej instrukcji w tej samej gałęzi (zasada zapisana w `AGENTS.md`).
 >
-> Ostatnia aktualizacja: 2026-12-09 (publikacja open-source jako **TropWord** na licencji Apache-2.0 — spójna nazwa **TropWord** w górnym pasku, karcie przeglądarki, komunikatach, logach Huba i zrzutach ekranu instrukcji oraz alias polecenia `tropword` obok zachowanego `lex-docx-mcp`; stan po rundach R-UX2, R-WC2, R-WC3, R-WC5, R-PDF-F, R-AUD-PL, R6 B3, R-WC6 oraz R6 podgląd `.redline.docx`: pasywne wykrywanie zewnętrznych zmian pliku na dysku i trzy akcje odzyskiwania w banerze, pieczęć `workingSha256`, wykrywanie i potwierdzanie aliasów własnego autora, ostrzeżenie o czcionkach spoza zestawu PDF, polskie kontrole przed wysłaniem w zakładce „Audyt prawniczy”, automatyczne udostępnianie brakujących stylów nagłówków `Heading 1`/`2`/`3`, zbiorcze przyjmowanie zmian podzielonych komentarzem oraz podgląd plików `.redline.docx` tylko do odczytu w oknie).
+> Ostatnia aktualizacja: 2026-12-10 (poprawki po przekliku QA: przypięty w stopce przycisk „Zapisz mimo to” i automatyczne przewijanie ostrzeżeń/wyników w oknie eksportu, automatyczne zwijanie prawego panelu przy otwieraniu kolumny komentarzy na węższych ekranach, czytelne polskie komunikaty błędu silnika porównania, etykiety pustych znaczników w panelu „Różnice w porównaniu”, brak podwójnego banera w podglądzie `.redline.docx`, natywne wątki komentarzy bez `[reply:]` w umowie demo oraz uproszczone polskie etykiety okna połączenia MCP).
 
 Jeśli szukasz procedury krok po kroku („co zrobić, gdy klient przyśle dokument czysty, z poprawkami albo zmieniony po cichu”), zobacz osobną ściągę: **[Procedura pracy z dokumentem od klienta](procedura-pracy.md)**. Ta instrukcja służy jako przewodnik „co gdzie jest i jak działa”.
 
@@ -115,9 +115,9 @@ Bezpośrednio nad dokumentem znajdują się dwa cienkie paski:
 ### Konspekt i komentarze przy dokumencie
 
 - **Konspekt** (lewa kolumna widoku dokumentu) wypisuje nagłówki i paragrafy umowy. Kliknięcie pozycji przewija dokument w odpowiednie miejsce. Lista **„Pokaż nagłówki”** pozwala zawęzić widok do *Poziomy 1–2*, *Poziomy 1–3* lub *Wszystkie poziomy*.
-- Po kliknięciu przycisku **Komentarze** na pasku formatowania konspekt zwija się do wąskiego paska z ikoną po lewej stronie, a przy prawej krawędzi kartki otwiera się kolumna komentarzy z autorami i treścią uwag.
+- Po kliknięciu przycisku **Komentarze** na pasku formatowania przy prawej krawędzi kartki otwiera się kolumna komentarzy z wątkami, autorami i treścią uwag. Na ekranach, gdzie otwarty prawy panel boczny powodowałby nachodzenie kolumny komentarzy na tekst umowy, TropWord automatycznie zwija prawy panel na czas przeglądania komentarzy i przywraca go po ich zamknięciu.
 
-![Kolumna komentarzy przy dokumencie oraz zwinięty pasek konspektu po lewej](instrukcja/02-komentarze.png)
+![Kolumna komentarzy przy prawej krawędzi kartki bez zasłaniania tekstu umowy](instrukcja/02-komentarze.png)
 
 Komentarze są widoczne także na dole zakładki **Zmiany** w prawym panelu (sekcja **Komentarze**). Tam możesz:
 - kliknąć autora, aby przewinąć dokument do miejsca komentarza,
@@ -208,7 +208,7 @@ Kliknięcie **„Eksportuj dla klienta”** otwiera okno generowania plików wyj
 5. **Zapis do PDF (`Zapisz PDF` → `X.final.pdf`):** przycisk pojawia się po wybraniu trybu **Wersja czysta**. Przed zapisem program sprawdza wygenerowany PDF pod kątem kompletności tekstu (akapity, nagłówki, stopki, przypisy), czcionek (w tym `w:altName` z `word/fontTable.xml`, stylów i motywu dokumentu) oraz układu strony:
    - **Wstępna uwaga o czcionkach PDF:** jeśli dokument używa czcionek spoza 8 wbudowanych rodzin PDF (`Arimo`, `Caladea`, `Carlito`, `Cousine`, `Lato`, `Noto Sans Arabic`, `Source Sans 3`, `Tinos` i ich metrycznych odpowiedników), już w trybie **Wersja czysta** pojawia się żółta uwaga z listą tych czcionek, informacją o rodzinie zastępczej (z uwzględnieniem `w:altName`) oraz o ryzyku przesunięcia podziału stron i układu podpisów. Zapis PDF nadal jest możliwy po potwierdzeniu.
    - **Odmowa (bez możliwości obejścia):** jeśli w wygenerowanym PDF brakuje choćby jednego akapitu z dokumentu albo nie da się odczytać tekstu PDF, plik **nie powstaje** i program wyświetla dokładny cytat brakującego fragmentu (*„Odmowa zapisu PDF: w wygenerowanym pliku brakuje …”*).
-   - **Ostrzeżenie (z przyciskiem „Zapisz mimo to”):** pojawia się, gdy dokument używa czcionek spoza zestawu PDF (podmiana czcionki może zmienić łamanie stron i układ podpisów), gdy czcionki PDF nie obsługują części znaków (zostaną zastąpione symbolem zastępczym), gdy pominięto nieobsługiwane elementy (np. wzory matematyczne lub efekty cienia tekstu) albo gdy nagłówek lub stopka nachodzą na treść dokumentu. Po zapoznaniu się z treścią ostrzeżenia możesz kliknąć **„Zapisz mimo to”**.
+   - **Ostrzeżenie (z przyciskiem „Zapisz mimo to”):** pojawia się, gdy dokument używa czcionek spoza zestawu PDF (podmiana czcionki może zmienić łamanie stron i układ podpisów), gdy czcionki PDF nie obsługują części znaków (zostaną zastąpione symbolem zastępczym), gdy pominięto nieobsługiwane elementy (np. wzory matematyczne lub efekty cienia tekstu) albo gdy nagłówek lub stopka nachodzą na treść dokumentu. Okno automatycznie przewija treść do ostrzeżenia, a przycisk **„Zapisz mimo to”** pojawia się bezpośrednio w dolnej stopce okna (w miejscu przycisku „Zapisz PDF”).
    - **Istniejący plik PDF:** jeśli `X.final.pdf` już istnieje, okno prosi o zaznaczenie pola **„Nadpisz istniejący plik …”**.
 
 Po udanym eksporcie okno wyświetla raport weryfikacji (m.in. liczbę skanowanych części pakietu, potwierdzenie, że oryginał `X.docx` pozostał `1:1 nietknięty` według sumy SHA-256) oraz link **Pobierz**.
