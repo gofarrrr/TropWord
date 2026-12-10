@@ -3,7 +3,7 @@
  * Lists differences (tracked changes) and comments with click-to-jump and J/K navigation,
  * with strictly NO Accept / Reject / Resolve / Edit actions.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -23,6 +23,8 @@ interface RedlinePreviewPanelProps {
   activeChangeId: string | null;
   shortcutsDisabled?: boolean;
   onJumpToAnchor: (anchorId: string, changeId?: string) => void;
+  /** Desktop panel width in px (resizable via splitter in App). */
+  width?: number;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -52,6 +54,7 @@ export function RedlinePreviewPanel({
   activeChangeId,
   shortcutsDisabled = false,
   onJumpToAnchor,
+  width,
 }: RedlinePreviewPanelProps) {
   const [search, setSearch] = useState('');
   const [authorFilter, setAuthorFilter] = useState('');
@@ -115,7 +118,8 @@ export function RedlinePreviewPanel({
     <aside
       aria-label={`Różnice w porównaniu ${fileName}`}
       data-testid="redline-preview-panel"
-      className="w-full lg:w-[380px] xl:w-[410px] shrink-0 bg-paper border-t lg:border-t-0 lg:border-l border-rule flex flex-col min-h-0 overflow-hidden"
+      style={width ? ({ '--inspector-width': `${width}px` } as CSSProperties) : undefined}
+      className="inspector-pane shrink-0 bg-paper border-t lg:border-t-0 lg:border-l border-rule flex flex-col min-h-0 overflow-hidden"
     >
       <div className="px-4 py-3 border-b border-rule space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
@@ -144,7 +148,7 @@ export function RedlinePreviewPanel({
                 type="button"
                 onClick={() => setSearch('')}
                 aria-label="Wyczyść szukanie"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-muted hover:text-ink rounded"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-muted hover:text-ink rounded-ui"
               >
                 <X className="w-3 h-3" aria-hidden="true" />
               </button>
@@ -239,12 +243,12 @@ export function RedlinePreviewPanel({
                   <span className="font-mono shrink-0">{change.locationLabel || change.anchorId}</span>
                 </div>
                 {change.oldText && (
-                  <div className="text-label text-danger line-through break-words bg-danger-soft/60 px-2 py-1 rounded">
+                  <div className="text-label text-danger line-through break-words bg-danger-soft/60 px-2 py-1 rounded-ui">
                     {change.oldText}
                   </div>
                 )}
                 {change.newText && (
-                  <div className="text-label text-confirm break-words bg-confirm-soft/60 px-2 py-1 rounded">
+                  <div className="text-label text-confirm break-words bg-confirm-soft/60 px-2 py-1 rounded-ui">
                     {change.newText}
                   </div>
                 )}

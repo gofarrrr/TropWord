@@ -70,7 +70,7 @@ export function CommandPaletteModal({ items, onClose }: CommandPaletteModalProps
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg bg-card border border-rule rounded-card shadow-dialog overflow-hidden">
+      <div className="w-full max-w-lg bg-card border border-rule rounded-[12px] shadow-dialog overflow-hidden">
         <div className="px-3.5 py-2.5 border-b border-rule flex items-center gap-2.5">
           <Search className="w-4 h-4 text-muted shrink-0" aria-hidden="true" />
           <input

@@ -53,7 +53,7 @@ export function DocumentPickerModal({
       aria-labelledby="doc-picker-title"
       className="fixed inset-0 z-50 bg-scrim flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-lg bg-card border border-rule rounded-card shadow-dialog overflow-hidden">
+      <div className="w-full max-w-lg bg-card border border-rule rounded-[12px] shadow-dialog overflow-hidden">
         <div className="px-6 py-4 border-b border-rule flex items-center justify-between gap-4">
           <div>
             <h2 id="doc-picker-title" className="text-dialog-title font-medium text-heading">

@@ -61,6 +61,40 @@ import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
 import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
 import { isEditableTarget } from './components/review-flow';
 import { useReviewFlow } from './components/useReviewFlow';
+import { isDarkThemeActive, toggleThemePreference } from './theme';
+
+const INSPECTOR_WIDTH_KEY = 'tropword:inspector-width';
+const INSPECTOR_WIDTH_DEFAULT = 344;
+const INSPECTOR_WIDTH_MIN = 320;
+const INSPECTOR_WIDTH_MAX = 560;
+const INSPECTOR_WIDTH_STEP = 16;
+
+function clampInspectorWidth(value: number): number {
+  const rounded = Math.round(value);
+  if (!Number.isFinite(rounded)) return INSPECTOR_WIDTH_DEFAULT;
+  return Math.min(INSPECTOR_WIDTH_MAX, Math.max(INSPECTOR_WIDTH_MIN, rounded));
+}
+
+function readInspectorWidth(): number {
+  if (typeof window === 'undefined') return INSPECTOR_WIDTH_DEFAULT;
+  try {
+    const raw = window.localStorage.getItem(INSPECTOR_WIDTH_KEY);
+    if (!raw) return INSPECTOR_WIDTH_DEFAULT;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampInspectorWidth(parsed) : INSPECTOR_WIDTH_DEFAULT;
+  } catch {
+    return INSPECTOR_WIDTH_DEFAULT;
+  }
+}
+
+function saveInspectorWidth(width: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, String(width));
+  } catch {
+    // Ignore storage errors in private/restricted contexts.
+  }
+}
 
 interface NoticeBanner {
   id: number;
@@ -100,6 +134,10 @@ export default function App() {
 
   const [isAcceptingAllAi, setIsAcceptingAllAi] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => readInspectorWidth());
+  const [isResizingInspector, setIsResizingInspector] = useState(false);
+  const inspectorDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() => isDarkThemeActive());
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [formattingOpen, setFormattingOpen] = useState(false);
   const [folioSync, setFolioSync] = useState<FolioSyncBannerState | null>(null);
@@ -157,6 +195,56 @@ export default function App() {
       setNotice((prev) => (prev?.id === id ? null : prev));
     }, kind === 'error' ? 7000 : 3500);
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const sync = () => setIsDarkTheme(isDarkThemeActive());
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const next = toggleThemePreference();
+    setIsDarkTheme(next === 'dark');
+  }, []);
+
+  const updateInspectorWidth = useCallback((nextWidth: number) => {
+    const clamped = clampInspectorWidth(nextWidth);
+    setInspectorWidth(clamped);
+    saveInspectorWidth(clamped);
+  }, []);
+
+  useEffect(() => {
+    if (!isResizingInspector) return;
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = inspectorDragRef.current;
+      if (!drag) return;
+      const delta = drag.startX - e.clientX;
+      updateInspectorWidth(drag.startWidth + delta);
+    };
+
+    const finishDrag = () => {
+      inspectorDragRef.current = null;
+      setIsResizingInspector(false);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+    };
+  }, [isResizingInspector, updateInspectorWidth]);
 
   const refreshWorkspaceList = useCallback(async () => {
     try {
@@ -1233,6 +1321,13 @@ export default function App() {
         },
       },
       {
+        id: 'toggle-theme',
+        label: isDarkTheme ? 'Przełącz na jasny wygląd' : 'Przełącz na ciemny wygląd',
+        description: 'Zmień motyw interfejsu (kartka dokumentu pozostaje biała)',
+        keywords: 'motyw temat wygląd ciemny jasny dark light theme',
+        onSelect: handleToggleTheme,
+      },
+      {
         id: 'shortcuts-help',
         label: 'Skróty klawiaturowe',
         description: 'Lista skrótów nawigacji i decyzji (J, K, A, R, /, ⌘K)',
@@ -1243,7 +1338,7 @@ export default function App() {
     ];
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formattingOpen, outlineOpen, isRedlinePreview, ui, isSaving, model?.mode, sidebarOpen]);
+  }, [formattingOpen, outlineOpen, isRedlinePreview, ui, isSaving, model?.mode, sidebarOpen, isDarkTheme, handleToggleTheme]);
 
   if (loading) {
     return (
@@ -1256,7 +1351,7 @@ export default function App() {
   if (loadError || !model || !snapshot) {
     return (
       <div className="h-screen flex items-center justify-center bg-chrome p-6">
-        <div className="max-w-md w-full bg-card border border-rule rounded-card shadow-dialog p-6 space-y-3">
+        <div className="max-w-md w-full bg-card border border-rule rounded-[12px] shadow-dialog p-6 space-y-3">
           <h1 className="text-dialog-title font-medium text-heading">Nie można uruchomić sesji</h1>
           <p className="text-ui text-muted">
             {loadError || 'Brak otwartego dokumentu w katalogu roboczym.'}
@@ -1286,6 +1381,7 @@ export default function App() {
         outlineOpen={outlineOpen}
         formattingOpen={formattingOpen}
         sidebarOpen={sidebarOpen}
+        isDarkTheme={isDarkTheme}
         onOpenDocPicker={async () => {
           await refreshWorkspaceList();
           setShowDocPicker(true);
@@ -1301,6 +1397,7 @@ export default function App() {
         onOpenExportModal={() => setShowExportModal(true)}
         onOpenCommandPalette={() => setShowCommandPalette(true)}
         onOpenShortcutsHelp={reviewFlow.openShortcutsHelp}
+        onToggleTheme={handleToggleTheme}
         onToggleSidebar={() => {
           autoCollapsedSidebarForCommentsRef.current = false;
           setSidebarOpen((v) => !v);
@@ -1546,40 +1643,84 @@ export default function App() {
         </div>
 
         {sidebarOpen && (
-          redlinePreview ? (
-            <RedlinePreviewPanel
-              fileName={redlinePreview.fileName}
-              trackedChanges={redlinePreview.trackedChanges}
-              comments={redlinePreview.comments}
-              activeChangeId={redlineActiveChangeId}
-              shortcutsDisabled={showExportModal || showCompareModal || showMcpModal || showDocPicker || showCommandPalette}
-              onJumpToAnchor={handleJumpToRedlineAnchor}
+          <>
+            <div
+              data-testid="inspector-resize-handle"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Szerokość panelu bocznego"
+              aria-valuemin={INSPECTOR_WIDTH_MIN}
+              aria-valuemax={INSPECTOR_WIDTH_MAX}
+              aria-valuenow={inspectorWidth}
+              tabIndex={0}
+              data-dragging={isResizingInspector ? 'true' : 'false'}
+              title="Przeciągnij, aby zmienić szerokość panelu (podwójne kliknięcie przywraca domyślną)"
+              className="hidden lg:block inspector-split"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                inspectorDragRef.current = { startX: e.clientX, startWidth: inspectorWidth };
+                setIsResizingInspector(true);
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Synthetic mouse events in tests may not support pointer capture.
+                }
+              }}
+              onDoubleClick={() => updateInspectorWidth(INSPECTOR_WIDTH_DEFAULT)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  updateInspectorWidth(inspectorWidth + INSPECTOR_WIDTH_STEP);
+                } else if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  updateInspectorWidth(inspectorWidth - INSPECTOR_WIDTH_STEP);
+                } else if (e.key === 'Home') {
+                  e.preventDefault();
+                  updateInspectorWidth(INSPECTOR_WIDTH_MIN);
+                } else if (e.key === 'End') {
+                  e.preventDefault();
+                  updateInspectorWidth(INSPECTOR_WIDTH_MAX);
+                }
+              }}
             />
-          ) : (
-            <InspectorPanel
-              trackedChanges={snapshot.trackedChanges}
-              comments={snapshot.comments}
-              audit={audit}
-              activeTab={inspectorTab}
-              activeChangeId={activeChangeId}
-              isAuditing={isAuditing}
-              onChangeTab={setInspectorTab}
-              onJumpToAnchor={handleJumpToAnchor}
-              onAcceptChange={handleAcceptChange}
-              onRejectChange={handleRejectChange}
-              onAcceptAllAi={handleAcceptAllAi}
-              isAcceptingAllAi={isAcceptingAllAi}
-              onRunAudit={handleRunAudit}
-              onResolveComment={handleResolveComment}
-              onDeleteAssistantThread={handleDeleteAssistantThread}
-              onSetCommentInternal={handleSetCommentInternal}
-              lostInternalMarks={snapshot?.lostInternalMarks}
-              lawyerAuthor={defaultAuthor}
-              confirmedAuthorAliases={snapshot?.confirmedAuthorAliases}
-              filterFocusNonce={filterFocusNonce}
-              {...reviewFlow.inspectorProps}
-            />
-          )
+            {redlinePreview ? (
+              <RedlinePreviewPanel
+                fileName={redlinePreview.fileName}
+                trackedChanges={redlinePreview.trackedChanges}
+                comments={redlinePreview.comments}
+                activeChangeId={redlineActiveChangeId}
+                shortcutsDisabled={showExportModal || showCompareModal || showMcpModal || showDocPicker || showCommandPalette}
+                onJumpToAnchor={handleJumpToRedlineAnchor}
+                width={inspectorWidth}
+              />
+            ) : (
+              <InspectorPanel
+                trackedChanges={snapshot.trackedChanges}
+                comments={snapshot.comments}
+                audit={audit}
+                activeTab={inspectorTab}
+                activeChangeId={activeChangeId}
+                isAuditing={isAuditing}
+                onChangeTab={setInspectorTab}
+                onJumpToAnchor={handleJumpToAnchor}
+                onAcceptChange={handleAcceptChange}
+                onRejectChange={handleRejectChange}
+                onAcceptAllAi={handleAcceptAllAi}
+                isAcceptingAllAi={isAcceptingAllAi}
+                onRunAudit={handleRunAudit}
+                onResolveComment={handleResolveComment}
+                onDeleteAssistantThread={handleDeleteAssistantThread}
+                onSetCommentInternal={handleSetCommentInternal}
+                lostInternalMarks={snapshot?.lostInternalMarks}
+                lawyerAuthor={defaultAuthor}
+                confirmedAuthorAliases={snapshot?.confirmedAuthorAliases}
+                filterFocusNonce={filterFocusNonce}
+                width={inspectorWidth}
+                {...reviewFlow.inspectorProps}
+              />
+            )}
+          </>
         )}
       </div>
 

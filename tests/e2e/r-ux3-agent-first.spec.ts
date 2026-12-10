@@ -48,11 +48,24 @@ test('R-UX3: calm default layout, progressive disclosure, Canvas Micro-Pill, Com
 
     await openAndWait(page, hub.launchUrl);
 
-    // 1. Slim 48px single-line TopBar & unified status slot
+    // 1. Slim 48px single-line TopBar, TropWord brand wordmark & unified status slot
     const headerBox = await page.locator('header').boundingBox();
     expect(headerBox).toBeTruthy();
     expect(Math.round(headerBox!.height)).toBe(48);
     await expect(page.locator('header').getByTestId('folio-save-status')).toBeVisible();
+
+    const visibleLogo = page.locator('header img[alt="TropWord"]:visible');
+    await expect(visibleLogo).toHaveCount(1);
+    const logoNaturalWidth = await visibleLogo.evaluate((img) => (img as HTMLImageElement).naturalWidth);
+    expect(logoNaturalWidth).toBeGreaterThan(0);
+
+    // Zero horizontal overflow in TopBar even at 1024px
+    await page.setViewportSize({ width: 1024, height: 800 });
+    const headerOverflow1024 = await page.locator('header').evaluate(
+      (el) => el.scrollWidth > el.clientWidth,
+    );
+    expect(headerOverflow1024).toBe(false);
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     // 2. Outline & Formatting toolbar are collapsed by default (0px toolbar height, bullet hint hidden)
     const outlineBtn = page.getByTestId('toggle-outline-btn');
@@ -197,6 +210,62 @@ test('R-UX3: calm default layout, progressive disclosure, Canvas Micro-Pill, Com
     expect(hitInsideMenu).toBe(true);
     await reviewItem.click();
     await expect(page.getByTestId('work-mode-pill')).toContainText('Recenzja');
+
+    // 8. Theme toggle (Trop animated Sun/Moon): switches data-theme dark <-> light, persists across reload,
+    //    and keeps .layout-page authentic white paper (#ffffff) in dark mode!
+    const themeBtn = page.getByTestId('theme-toggle-btn');
+    await expect(themeBtn).toBeVisible();
+    await themeBtn.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(themeBtn).toHaveAttribute('aria-label', 'Przełącz na jasny wygląd');
+
+    const pageBgDark = await page.locator('.lexdocx-folio .layout-page').first().evaluate(
+      (el) => getComputedStyle(el).backgroundColor,
+    );
+    expect(pageBgDark).toBe('rgb(255, 255, 255)');
+
+    // Persist across reload
+    await page.reload();
+    await expect(page.getByTestId('folio-view')).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    const pageBgAfterReload = await page.locator('.lexdocx-folio .layout-page').first().evaluate(
+      (el) => getComputedStyle(el).backgroundColor,
+    );
+    expect(pageBgAfterReload).toBe('rgb(255, 255, 255)');
+
+    // Switch back to light
+    await page.getByTestId('theme-toggle-btn').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.getByTestId('theme-toggle-btn')).toHaveAttribute('aria-label', 'Przełącz na ciemny wygląd');
+
+    // 9. Resizable right inspector splitter: keyboard ArrowLeft/ArrowRight + pointer drag + double-click reset
+    const resizeHandle = page.getByTestId('inspector-resize-handle');
+    const inspector = page.getByTestId('inspector-panel');
+    await expect(resizeHandle).toBeVisible();
+    const initialWidth = Math.round((await inspector.boundingBox())!.width);
+    expect(initialWidth).toBe(344);
+
+    // Keyboard resize (ArrowLeft widens right panel by 16px)
+    await resizeHandle.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(resizeHandle).toHaveAttribute('aria-valuenow', '360');
+    expect(Math.round((await inspector.boundingBox())!.width)).toBe(360);
+
+    // Pointer drag left by 40px widens panel further to ~400px
+    const handleBox = (await resizeHandle.boundingBox())!;
+    const cx = handleBox.x + handleBox.width / 2;
+    const cy = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx - 40, cy, { steps: 5 });
+    await page.mouse.up();
+    const draggedWidth = Math.round((await inspector.boundingBox())!.width);
+    expect(draggedWidth).toBeGreaterThanOrEqual(395);
+
+    // Double-click resets width to default 344px
+    await resizeHandle.dblclick();
+    await expect(resizeHandle).toHaveAttribute('aria-valuenow', '344');
+    expect(Math.round((await inspector.boundingBox())!.width)).toBe(344);
   } finally {
     await hub.stop();
   }

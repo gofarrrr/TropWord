@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -84,6 +84,8 @@ interface InspectorPanelProps {
   onStepChange?: (direction: 'next' | 'prev') => void;
   /** Incremented by the `/` shortcut in App to open & focus the filter drawer. */
   filterFocusNonce?: number;
+  /** Desktop panel width in px (resizable via splitter in App). */
+  width?: number;
 }
 
 export function InspectorPanel({
@@ -118,6 +120,7 @@ export function InspectorPanel({
   onOpenShortcutsHelp,
   onStepChange,
   filterFocusNonce = 0,
+  width,
 }: InspectorPanelProps) {
   const [uncontrolledScope, setUncontrolledScope] = useState<ReviewScope>('assistant');
   const [uncontrolledAuthor, setUncontrolledAuthor] = useState<string>('');
@@ -303,7 +306,9 @@ export function InspectorPanel({
   return (
     <aside
       aria-label="Panel zmian i audytu prawniczego"
-      className="w-full lg:w-[324px] xl:w-[344px] 2xl:w-[380px] shrink-0 bg-bar border-t lg:border-t-0 lg:border-l border-rule flex flex-col overflow-hidden"
+      data-testid="inspector-panel"
+      style={width ? ({ '--inspector-width': `${width}px` } as CSSProperties) : undefined}
+      className="inspector-pane shrink-0 bg-bar border-t lg:border-t-0 lg:border-l border-rule flex flex-col overflow-hidden"
     >
       {/* Row 1 (~40px): Underline tabs + 🔍 filter toggle / ↻ audit refresh + ⋯ panel menu */}
       <div className="h-10 shrink-0 bg-bar border-b border-rule px-3 flex items-center justify-between gap-2">
@@ -420,7 +425,7 @@ export function InspectorPanel({
               <div
                 role="menu"
                 aria-label="Opcje panelu zmian"
-                className="absolute right-0 mt-1.5 w-64 bg-card border border-edge rounded-ui shadow-dialog p-1 z-40"
+                className="absolute right-0 mt-1.5 w-64 bg-card border border-edge rounded-[12px] shadow-dialog p-1 z-40"
               >
                 <label className="w-full px-2.5 py-1.5 rounded-ui text-meta text-ink hover:bg-surface flex items-center gap-2 cursor-pointer select-none">
                   <input
@@ -428,7 +433,7 @@ export function InspectorPanel({
                     checked={autoAdvance}
                     onChange={(e) => setAutoAdvance(e.target.checked)}
                     data-testid="auto-advance-toggle"
-                    className="w-3.5 h-3.5 rounded-sm accent-[var(--primary)] shrink-0"
+                    className="w-3.5 h-3.5 rounded-ui accent-[var(--primary)] shrink-0"
                   />
                   <span>Po decyzji przejdź do następnej</span>
                 </label>
@@ -492,7 +497,7 @@ export function InspectorPanel({
                 aria-pressed={scope === 'assistant'}
                 aria-label={`Asystent (${assistantChanges.length})`}
                 onClick={() => setScope('assistant')}
-                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-[5px] transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
+                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'assistant'
                     ? 'bg-card text-heading shadow-2xs'
                     : 'text-muted hover:text-ink'
@@ -511,7 +516,7 @@ export function InspectorPanel({
                 title={`Do sprawdzenia (${attentionTotalCount})`}
                 onClick={() => setScope('needs_attention')}
                 data-testid="filter-needs-attention"
-                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-[5px] transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
+                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'needs_attention'
                     ? 'bg-card text-heading shadow-2xs'
                     : 'text-muted hover:text-ink'
@@ -525,7 +530,7 @@ export function InspectorPanel({
                 aria-pressed={scope === 'all'}
                 aria-label={`Wszystkie (${trackedChanges.length})`}
                 onClick={() => setScope('all')}
-                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-[5px] transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
+                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'all'
                     ? 'bg-card text-heading shadow-2xs'
                     : 'text-muted hover:text-ink'
@@ -628,7 +633,7 @@ export function InspectorPanel({
                     <div
                       role="menu"
                       aria-label="Wybierz autora"
-                      className="absolute left-0 right-0 mt-1 z-30 bg-card border border-edge rounded-ui shadow-dialog py-1 max-h-48 overflow-y-auto"
+                      className="absolute left-0 right-0 mt-1 z-30 bg-card border border-edge rounded-[12px] shadow-dialog py-1 max-h-48 overflow-y-auto"
                     >
                       <button
                         type="button"
@@ -696,7 +701,7 @@ export function InspectorPanel({
               <div
                 id="lost-internal-marks"
                 role="alert"
-                className="p-3 bg-gap-soft border border-gap-strong rounded-lg space-y-2 text-label"
+                className="p-3 bg-gap-soft border border-gap-strong rounded-ui space-y-2 text-label"
               >
                 <p className="font-medium text-gap flex items-start gap-2">
                   <span className="trop-dot bg-gap-dot mt-1.5" aria-hidden="true" />
@@ -766,7 +771,7 @@ export function InspectorPanel({
                     data-change-id={change.changeId}
                     data-selected={isSelected ? 'true' : 'false'}
                     aria-current={isSelected ? 'true' : undefined}
-                    className={`px-3 py-2.5 rounded-lg border transition-all ${
+                    className={`px-3 py-2.5 rounded-ui border transition-all ${
                       isSelected
                         ? isAssistant
                           ? 'bg-card border-edge border-l-[3px] border-l-check-dot shadow-xs ring-1 ring-ink/10'
@@ -957,7 +962,7 @@ export function InspectorPanel({
                         key={comment.id}
                         data-testid="inspector-comment-card"
                         data-comment-id={comment.id}
-                        className="p-2.5 bg-card border border-rule rounded-lg text-label space-y-1.5"
+                        className="p-2.5 bg-card border border-rule rounded-ui text-label space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <button
@@ -1041,7 +1046,7 @@ export function InspectorPanel({
                         type="button"
                         data-attention-finding-id={finding.id}
                         onClick={() => onJumpToAnchor(finding.anchorId)}
-                        className="w-full text-left p-2.5 bg-card hover:bg-selected border border-rule rounded-lg text-label space-y-1 transition-colors block"
+                        className="w-full text-left p-2.5 bg-card hover:bg-selected border border-rule rounded-ui text-label space-y-1 transition-colors block"
                       >
                         <div className="flex items-center justify-between gap-2 text-meta">
                           <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -1132,7 +1137,7 @@ export function InspectorPanel({
                   checked={auditOnlyNeedsAttention}
                   onChange={(e) => setAuditOnlyNeedsAttention(e.target.checked)}
                   data-testid="audit-needs-attention-toggle"
-                  className="w-3.5 h-3.5 rounded-sm accent-[var(--primary)] shrink-0"
+                  className="w-3.5 h-3.5 rounded-ui accent-[var(--primary)] shrink-0"
                 />
                 <span>Tylko do sprawdzenia ({attentionAuditAll.length})</span>
               </label>
@@ -1147,7 +1152,7 @@ export function InspectorPanel({
                     onRunAudit({ includeOrphanSpaces: next });
                   }}
                   data-testid="audit-orphan-spaces-toggle"
-                  className="w-3.5 h-3.5 rounded-sm accent-[var(--primary)] shrink-0"
+                  className="w-3.5 h-3.5 rounded-ui accent-[var(--primary)] shrink-0"
                 />
                 <span>Sprawdzaj spójniki (twarde spacje)</span>
               </label>
@@ -1158,7 +1163,7 @@ export function InspectorPanel({
             {/* ADR-043 factual cross-reference coverage sentence */}
             {audit?.crossRefSummary &&
               (auditFilter === 'all' || auditFilter === 'cross_refs') && (
-                <div className="px-3 py-2 bg-surface border border-rule rounded-lg text-meta text-ink leading-relaxed">
+                <div className="px-3 py-2 bg-surface border border-rule rounded-ui text-meta text-ink leading-relaxed">
                   <span className="font-medium text-heading">Odesłania: </span>
                   <span>{audit.crossRefSummary.summarySentence}</span>
                 </div>
@@ -1218,7 +1223,7 @@ export function InspectorPanel({
                     data-audit-finding-id={finding.id}
                     data-audit-category={finding.category}
                     onClick={() => onJumpToAnchor(finding.anchorId)}
-                    className={`w-full text-left px-3 py-2.5 border border-rule border-l-2 ${accentBorder} rounded-lg bg-card hover:bg-surface transition-colors block`}
+                    className={`w-full text-left px-3 py-2.5 border border-rule border-l-2 ${accentBorder} rounded-ui bg-card hover:bg-surface transition-colors block`}
                   >
                     <div className="flex items-center justify-between gap-2 text-meta">
                       <div className="flex items-center gap-1.5 min-w-0">

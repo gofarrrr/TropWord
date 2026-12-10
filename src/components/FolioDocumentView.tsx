@@ -1186,7 +1186,7 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
                 <div
                   role="menu"
                   aria-label="Poziom powiększenia"
-                  className="absolute right-0 bottom-full mb-1.5 w-24 bg-card border border-edge rounded-ui shadow-dialog py-1 z-40"
+                  className="absolute right-0 bottom-full mb-1.5 w-24 bg-card border border-edge rounded-[12px] shadow-dialog py-1 z-40"
                 >
                   {ZOOM_PRESETS.map((preset) => {
                     const pct = Math.round(preset * 100);

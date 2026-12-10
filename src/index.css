@@ -4,42 +4,45 @@
 @import "@fontsource/source-serif-4/600.css";
 @import "@fontsource/source-serif-4/700.css";
 
-/* Trop design tokens (source: trop-v2 src/memo/page-assets.ts, src/dossier/lawyer-view.ts, src/dossier/teczka-pages.ts) */
+/* Trop design tokens (source: trop-v2 src/memo/page-assets.ts) */
 :root {
   color-scheme: light;
   --canvas: #ffffff;
   --paper: #ffffff;
   --card: #ffffff;
-  --chrome: #f4f3f1;
-  --bar-bg: #fbfbfa;
-  --g1: #f5f4f2;
-  --g2: #ecebe8;
-  --g3: #e2e0dc;
+  --bar-bg: #ffffff;
+  --chrome: #f7f7f7;
+  --g1: #f7f7f7;
+  --g2: #f0f0f0;
+  --g3: #e6e6e6;
   --radius: 6px;
   --surface: var(--g1);
   --hover: var(--g1);
   --selected: var(--g2);
   --selected-hover: var(--g3);
-  --text: #1f1f1e;
-  --heading: #18181b;
-  --secondary: #5c5b57;
-  --decorative: #7a7974;
-  --separator: rgb(0 0 0 / 7%);
-  --border: rgb(0 0 0 / 13%);
+  --separator: var(--g3);
+  --border: #cfcfcf;
+  --text: #242424;
+  --heading: #242424;
+  --secondary: #5d5d5d;
+  --decorative: #767676;
   --link: #1d4ed8;
-  --primary: #18181b;
+  --primary: #242424;
   --on-primary: #ffffff;
-  --primary-hover: #09090b;
-  --focus: #18181b;
-  --tooltip: #18181b;
+  --primary-hover: #0d0d0d;
+  --focus: #242424;
+  --tooltip: #242424;
   --on-tooltip: #ffffff;
   --scrim: rgb(0 0 0 / 42%);
-  --dialog-shadow: 0 8px 30px rgb(0 0 0 / 14%), 0 1px 3px rgb(0 0 0 / 8%);
+  --logo-day: block;
+  --logo-night: none;
+  --theme-moon: 1;
+  --theme-sun: 0;
 
   --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --reading: "Rubik", system-ui, sans-serif;
 
-  /* Trop status palette */
+  /* Trop P3 status palette */
   --s-ok: #1b9142;
   --s-chk: #2f5c91;
   --s-unc: #d21038;
@@ -55,9 +58,9 @@
   --unc-bg: #feefef;
   --gap-bg: #f3f2fe;
   --cli-bg: var(--g2);
-  --ok-bg2: #d6eedc;
+  --ok-bg2: #eaf7ee;
   --chk-bg2: #dce9fa;
-  --unc-bg2: #fadadd;
+  --unc-bg2: #fce6e8;
   --gap-bg2: #e8e5fc;
   --cli-bg2: var(--g3);
 }
@@ -65,33 +68,37 @@
 @media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --canvas: #141413;
-    --paper: #191918;
-    --card: #1f1f1d;
-    --chrome: #141413;
-    --bar-bg: #191918;
-    --g1: #1e1e1c;
-    --g2: #282826;
-    --g3: #333330;
+    --canvas: #161616;
+    --paper: #161616;
+    --card: #1e1e1e;
+    --bar-bg: #161616;
+    --chrome: #1e1e1e;
+    --g1: #1e1e1e;
+    --g2: #2a2a2a;
+    --g3: #333333;
+    --radius: 6px;
     --surface: var(--g1);
     --hover: var(--g1);
     --selected: var(--g2);
     --selected-hover: var(--g3);
-    --text: #ededeb;
-    --heading: #f5f5f4;
-    --secondary: #a3a29c;
-    --decorative: #8e8d87;
-    --separator: rgb(255 255 255 / 8%);
-    --border: rgb(255 255 255 / 14%);
+    --separator: var(--g3);
+    --border: #555555;
+    --text: #ededed;
+    --heading: #ededed;
+    --secondary: #a6a6a6;
+    --decorative: #989898;
     --link: #93b4ff;
-    --primary: #f3f3f1;
-    --on-primary: #141413;
-    --primary-hover: #dfdfd9;
+    --primary: #f3f3f3;
+    --on-primary: #161616;
+    --primary-hover: #d7d7d7;
     --focus: #eeeeee;
-    --tooltip: #262624;
-    --on-tooltip: #f5f5f4;
+    --tooltip: #242424;
+    --on-tooltip: #ffffff;
     --scrim: rgb(0 0 0 / 68%);
-    --dialog-shadow: 0 12px 36px rgb(0 0 0 / 55%);
+    --logo-day: none;
+    --logo-night: block;
+    --theme-moon: 0;
+    --theme-sun: 1;
 
     --s-chk: #89b4ea;
     --s-ok: #4cc477;
@@ -118,33 +125,37 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #141413;
-  --paper: #191918;
-  --card: #1f1f1d;
-  --chrome: #141413;
-  --bar-bg: #191918;
-  --g1: #1e1e1c;
-  --g2: #282826;
-  --g3: #333330;
+  --canvas: #161616;
+  --paper: #161616;
+  --card: #1e1e1e;
+  --bar-bg: #161616;
+  --chrome: #1e1e1e;
+  --g1: #1e1e1e;
+  --g2: #2a2a2a;
+  --g3: #333333;
+  --radius: 6px;
   --surface: var(--g1);
   --hover: var(--g1);
   --selected: var(--g2);
   --selected-hover: var(--g3);
-  --text: #ededeb;
-  --heading: #f5f5f4;
-  --secondary: #a3a29c;
-  --decorative: #8e8d87;
-  --separator: rgb(255 255 255 / 8%);
-  --border: rgb(255 255 255 / 14%);
+  --separator: var(--g3);
+  --border: #555555;
+  --text: #ededed;
+  --heading: #ededed;
+  --secondary: #a6a6a6;
+  --decorative: #989898;
   --link: #93b4ff;
-  --primary: #f3f3f1;
-  --on-primary: #141413;
-  --primary-hover: #dfdfd9;
+  --primary: #f3f3f3;
+  --on-primary: #161616;
+  --primary-hover: #d7d7d7;
   --focus: #eeeeee;
-  --tooltip: #262624;
-  --on-tooltip: #f5f5f4;
+  --tooltip: #242424;
+  --on-tooltip: #ffffff;
   --scrim: rgb(0 0 0 / 68%);
-  --dialog-shadow: 0 12px 36px rgb(0 0 0 / 55%);
+  --logo-day: none;
+  --logo-night: block;
+  --theme-moon: 0;
+  --theme-sun: 1;
 
   --s-chk: #89b4ea;
   --s-ok: #4cc477;
@@ -175,26 +186,54 @@
     --canvas: #ffffff;
     --paper: #ffffff;
     --card: #ffffff;
-    --chrome: #f4f3f1;
     --bar-bg: #ffffff;
-    --g1: #f5f4f2;
-    --g2: #ecebe8;
-    --g3: #e2e0dc;
+    --chrome: #f7f7f7;
+    --g1: #f7f7f7;
+    --g2: #f0f0f0;
+    --g3: #e6e6e6;
+    --radius: 6px;
     --surface: var(--g1);
     --hover: var(--g1);
     --selected: var(--g2);
     --selected-hover: var(--g3);
-    --text: #1f1f1e;
-    --heading: #18181b;
-    --secondary: #5c5b57;
-    --decorative: #7a7974;
-    --separator: #e6e6e6;
+    --separator: var(--g3);
     --border: #cfcfcf;
+    --text: #242424;
+    --heading: #242424;
+    --secondary: #5d5d5d;
+    --decorative: #767676;
     --link: #1d4ed8;
-    --primary: #18181b;
+    --primary: #242424;
     --on-primary: #ffffff;
-    --primary-hover: #09090b;
-    --focus: #18181b;
+    --primary-hover: #0d0d0d;
+    --focus: #242424;
+    --tooltip: #242424;
+    --on-tooltip: #ffffff;
+    --logo-day: block;
+    --logo-night: none;
+    --theme-moon: 1;
+    --theme-sun: 0;
+
+    --s-ok: #1b9142;
+    --s-chk: #2f5c91;
+    --s-unc: #d21038;
+    --s-gap: #6f3ae3;
+    --s-cli: #7d7d7d;
+    --ok-ink: #1a7434;
+    --chk-ink: #2f5c91;
+    --unc-ink: #c90f35;
+    --gap-ink: #6f3ae3;
+    --cli-ink: #5d5d5d;
+    --ok-bg: #edf7f0;
+    --chk-bg: #ecf4fe;
+    --unc-bg: #feefef;
+    --gap-bg: #f3f2fe;
+    --cli-bg: var(--g2);
+    --ok-bg2: #eaf7ee;
+    --chk-bg2: #dce9fa;
+    --unc-bg2: #fce6e8;
+    --gap-bg2: #e8e5fc;
+    --cli-bg2: var(--g3);
   }
 }
 
@@ -213,8 +252,7 @@
   --text-dialog-title--line-height: 1.75rem;
 
   --radius-ui: var(--radius);
-  --radius-card: 10px;
-  --shadow-dialog: var(--dialog-shadow);
+  --shadow-dialog: 0 1px 3px rgb(0 0 0 / 6%), 0 10px 32px rgb(0 0 0 / 10%);
 
   /* Surface & structural tokens */
   --color-canvas: var(--canvas);
@@ -366,6 +404,91 @@
     border-radius: 9999px;
     flex-shrink: 0;
   }
+
+  /* TropWord day/night wordmark (pattern from trop-v2/src/brand.ts) */
+  .tropword-logo {
+    height: 22px;
+    width: auto;
+    display: block;
+    background: transparent;
+  }
+
+  .tropword-logo-day {
+    display: var(--logo-day, block);
+  }
+
+  .tropword-logo-night {
+    display: var(--logo-night, none);
+  }
+
+  /* Trop animated Sun/Moon theme icon (source: trop-v2/src/theme.ts) */
+  .theme-moon,
+  .theme-sun {
+    transform-origin: 12px 12px;
+    transition: opacity 160ms ease, transform 160ms ease;
+  }
+
+  .theme-moon {
+    opacity: var(--theme-moon);
+    transform: rotate(calc(var(--theme-sun) * -45deg));
+  }
+
+  .theme-sun {
+    opacity: var(--theme-sun);
+    transform: rotate(calc(var(--theme-moon) * 45deg));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .theme-moon,
+    .theme-sun {
+      transition: none;
+    }
+  }
+
+  /* Resizable right inspector pane + invisible 8px splitter handle (ported from trop-v2) */
+  .inspector-pane {
+    width: 100%;
+  }
+
+  @media (min-width: 1024px) {
+    .inspector-pane {
+      width: var(--inspector-width, 344px);
+    }
+  }
+
+  .inspector-split {
+    position: relative;
+    width: 8px;
+    margin: 0 -4px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    cursor: col-resize;
+    touch-action: none;
+    flex: none;
+    z-index: 20;
+  }
+
+  .inspector-split::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 1px;
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .inspector-split:hover::after,
+  .inspector-split:focus-visible::after {
+    background: var(--separator);
+  }
+
+  .inspector-split[data-dragging="true"]::after {
+    background: var(--border);
+  }
 }
 
 /*
@@ -514,12 +637,14 @@
   --doc-canvas: #ffffff;
   --doc-canvas-text: #000000;
   --doc-page: #ffffff;
-  --doc-bg: #f4f3f1;
+  --doc-bg: #f7f7f7;
   --doc-text: #000000;
   --doc-text-muted: #5d5d5d;
   --doc-text-subtle: #767676;
   --doc-border: #cfcfcf;
   --doc-link: #1d4ed8;
+  background-color: #ffffff;
+  color: #000000;
   color-scheme: light;
   box-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 6px 24px rgb(0 0 0 / 6%);
 }

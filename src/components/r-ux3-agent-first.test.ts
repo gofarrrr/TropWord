@@ -59,9 +59,12 @@ test('R-UX3 TopBar renders slim 48px chrome, unified folio-save-status slot, mod
   assert.ok(html.includes('data-testid="toggle-outline-btn"'));
   assert.ok(html.includes('data-testid="toggle-formatting-btn"'));
   assert.ok(html.includes('data-testid="topbar-more-btn"'));
+  assert.ok(html.includes('data-testid="theme-toggle-btn"'));
+  assert.ok(html.includes('tropword-logo-day'));
+  assert.ok(html.includes('tropword-logo-night'));
   assert.match(html, /aria-label="Eksportuj dla klienta"/);
 
-  // Draft mode applies amber highlight on the work mode pill
+  // Draft mode applies Trop P3 ink blue highlight on the work mode pill (never amber)
   const draftHtml = renderToStaticMarkup(createElement(TopBar, {
     fileName: 'Umowa_IT_2026.docx',
     mode: 'draft',
@@ -81,7 +84,7 @@ test('R-UX3 TopBar renders slim 48px chrome, unified folio-save-status slot, mod
     onToggleSidebar: noop,
   }));
   assert.ok(draftHtml.includes('Własny projekt'));
-  assert.ok(draftHtml.includes('bg-amber-100'));
+  assert.ok(draftHtml.includes('bg-check-soft'));
   assert.ok(draftHtml.includes('Niezapisane poprawki'));
 });
 

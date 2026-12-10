@@ -162,7 +162,7 @@ export function DocumentSheet({
               onSelectChange(isSelected ? null : changeId);
             }}
             title={`Usunięcie (${seg.author || 'Asystent'})${seg.reason ? ` — ${seg.reason}` : ''}`}
-            className={`cursor-pointer rounded-xs px-0.5 text-danger line-through decoration-danger transition-colors ${
+            className={`cursor-pointer rounded-ui px-0.5 text-danger line-through decoration-danger transition-colors ${
               isSelected
                 ? 'bg-danger-strong ring-1 ring-danger'
                 : 'bg-danger-soft hover:bg-danger-strong'
@@ -181,7 +181,7 @@ export function DocumentSheet({
             onSelectChange(isSelected ? null : changeId);
           }}
           title={`Dodano (${seg.author || 'Asystent'})${seg.reason ? ` — ${seg.reason}` : ''}`}
-          className={`cursor-pointer rounded-xs px-0.5 text-confirm underline decoration-confirm underline-offset-3 transition-colors ${
+          className={`cursor-pointer rounded-ui px-0.5 text-confirm underline decoration-confirm underline-offset-3 transition-colors ${
             isAssistant
               ? isSelected
                 ? 'bg-confirm-strong ring-1 ring-confirm'

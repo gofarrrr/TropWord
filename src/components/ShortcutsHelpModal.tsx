@@ -41,7 +41,7 @@ export function ShortcutsHelpModal({ onClose }: ShortcutsHelpModalProps) {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md bg-card border border-rule rounded-card shadow-dialog overflow-hidden">
+      <div className="w-full max-w-md bg-card border border-rule rounded-[12px] shadow-dialog overflow-hidden">
         <div className="px-5 py-3.5 border-b border-rule flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <Keyboard className="w-4 h-4 text-muted shrink-0" aria-hidden="true" />

@@ -4,7 +4,7 @@
 
 > **Dokument żywy.** Opisuje to, co program robi naprawdę dziś. Każda zmiana w projekcie, która zmienia sposób pracy (nowy przycisk, nowy plik wynikowy, nowa blokada, nowa runda z listy „Czego jeszcze nie ma”), musi w tym samym commicie poprawić tę ściągę. Zasada jest zapisana w `AGENTS.md`.
 >
-> Ostatnia aktualizacja: 2026-12-10 (publikacja open-source pod nazwą **TropWord** na licencji Apache-2.0 — dawna nazwa robocza *LexDocx*, bez zmian w kontrakcie plików; stan po rundach R-WC1–R-WC6, R-UX1–R-UX3 Agent-First UX redesign z 48-pikselowym górnym paskiem, zwijanym domyślnie konspektem i paskiem formatowania, pigułką kanwy `💬 / 👁 / 100%`, 2-wierszowym panelem zmian ze szufladą filtrów `/` oraz paletą poleceń `⌘K`, R-PDF-F, R-AUD-PL, R6 B3, R6 podgląd `.redline.docx`).
+> Ostatnia aktualizacja: 2026-12-10 (publikacja open-source pod nazwą **TropWord** na licencji Apache-2.0 — dawna nazwa robocza *LexDocx*, bez zmian w kontrakcie plików; stan po rundach R-WC1–R-WC6, R-UX1–R-UX3 Agent-First UX & rodzina Trop ze znakiem `tropWord`/`tW`, przełącznikiem motywu jasny/ciemny, przeciąganą szerokością prawego panelu, 48-pikselowym górnym paskiem, zwijanym domyślnie konspektem i paskiem formatowania, pigułką kanwy `💬 / 👁 / 100%`, 2-wierszowym panelem zmian ze szufladą filtrów `/` oraz paletą poleceń `⌘K`, R-PDF-F, R-AUD-PL, R6 B3, R6 podgląd `.redline.docx`).
 
 ## Zanim zaczniesz: jedna sprawa, jeden folder, numerowane wersje
 

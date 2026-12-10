@@ -165,7 +165,7 @@ args = [
       aria-labelledby="mcp-modal-title"
       className="fixed inset-0 z-50 bg-scrim flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-2xl max-h-[88vh] bg-card border border-rule rounded-card shadow-dialog flex flex-col overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[88vh] bg-card border border-rule rounded-[12px] shadow-dialog flex flex-col overflow-hidden">
         <div className="px-6 py-4 border-b border-rule flex items-center justify-between gap-4 shrink-0">
           <div>
             <h2 id="mcp-modal-title" className="text-dialog-title font-medium text-heading">

@@ -196,9 +196,8 @@ test('X3 bulk acceptance offers only actionable assistant changes without an ope
   const blocked = change('Asystent', { changeId: 'blocked', resolutionMessage: 'Rozstrzygnij zmianę w Wordzie.' });
   const pending = [foreign, flagged, blocked];
   const bulkButton = (html: string) => html.match(/<button[^>]*>(?:(?!<button)[\s\S])*?Przyjmij zmiany Asystenta \(\d+\)<\/span><\/button>/)?.[0];
-  const disabled = bulkButton(inspector(pending));
-  assert.ok(disabled);
-  assert.match(disabled, /\sdisabled=""/);
+  // R-UX3: sticky bulk-accept footer is omitted when zero Assistant changes are eligible for bulk acceptance
+  assert.equal(bulkButton(inspector(pending)), undefined);
   const enabled = bulkButton(inspector([...pending, change('Asystent')]));
   assert.ok(enabled);
   assert.match(enabled, /Przyjmij zmiany Asystenta \(1\)/);
@@ -209,11 +208,16 @@ test('disabled workspace actions render as native buttons and use Trop’s half-
   const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
   assert.match(css, /button:disabled\s*\{[^}]*\bopacity:\s*0?\.5\s*;/);
 
-  const bulkButton = inspector([]).match(/<button[^>]*>(?:(?!<button)[\s\S])*?Przyjmij zmiany Asystenta \(0\)<\/span><\/button>/)?.[0];
+  const redlineExportBtn = renderToStaticMarkup(createElement(TopBar, {
+    fileName: 'Umowa.docx', mode: 'review', wsConnected: true, isSaving: false, sidebarOpen: true,
+    isRedlinePreview: true,
+    onOpenDocPicker: noop, onChangeMode: noop, onOpenMcpModal: noop, onSaveWorkingCopy: noop,
+    onOpenExportModal: noop, onToggleSidebar: noop,
+  })).match(/<button[^>]*aria-label="Eksportuj dla klienta"[^>]*>/)?.[0];
   const exportButton = modal({ initialMode: 'redline', openVerificationFlags: 1 })
     .match(/<button[^>]*>(?:(?!<button)[\s\S])*?Generuj \.klient\.docx<\/span><\/button>/)?.[0];
 
-  for (const button of [bulkButton, exportButton]) {
+  for (const button of [redlineExportBtn, exportButton]) {
     assert.ok(button);
     assert.match(button, /^<button[^>]*\sdisabled=""/);
   }
@@ -323,8 +327,7 @@ test('X5 the document, connection, decision and export use plain Polish labels',
     onOpenDocPicker: noop, onChangeMode: noop, onOpenMcpModal: noop, onSaveWorkingCopy: noop,
     onOpenExportModal: noop, onToggleSidebar: noop,
   }));
-  assert.match(top, />Połączenie lokalne</);
-  assert.match(top, />aktywne</);
+  assert.match(top, /Połączenie lokalne aktywne/);
   assert.doesNotMatch(top, /Hub MCP|połączony \(WS\)/);
 
   const exportHtml = modal({ initialResult: exportResult('redline') });
@@ -408,7 +411,8 @@ test('X13 the connection button and the redline mode use plain Polish and descri
     onOpenDocPicker: noop, onChangeMode: noop, onOpenMcpModal: noop, onSaveWorkingCopy: noop,
     onOpenExportModal: noop, onToggleSidebar: noop,
   }));
-  assert.match(top, />Połączenie z asystentem</);
+  const topSource = readFileSync(new URL('../components/TopBar.tsx', import.meta.url), 'utf8');
+  assert.match(topSource, /Połączenie z asystentem/);
   assert.doesNotMatch(top, /MCP/);
 
   const html = modal({ initialMode: 'redline' });

@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import type { WorkMode } from '../core/types';
 import type { SaveStatus } from './folio-sync';
+import { lightLogoDataUri, logoDataUri, logoDimensions } from '../brand';
+import { isDarkThemeActive, themeToggleLabel, toggleThemePreference } from '../theme';
 
 export interface FolioSyncBannerState {
   status: SaveStatus;
@@ -37,6 +39,7 @@ interface TopBarProps {
   outlineOpen?: boolean;
   formattingOpen?: boolean;
   sidebarOpen: boolean;
+  isDarkTheme?: boolean;
   onOpenDocPicker: () => void;
   onChangeMode: (mode: WorkMode) => void;
   onToggleOutline?: () => void;
@@ -47,6 +50,7 @@ interface TopBarProps {
   onOpenExportModal: () => void;
   onOpenCommandPalette?: () => void;
   onOpenShortcutsHelp?: () => void;
+  onToggleTheme?: () => void;
   onToggleSidebar: () => void;
 }
 
@@ -115,6 +119,7 @@ export function TopBar({
   outlineOpen = false,
   formattingOpen = false,
   sidebarOpen,
+  isDarkTheme,
   onOpenDocPicker,
   onChangeMode,
   onToggleOutline,
@@ -125,12 +130,25 @@ export function TopBar({
   onOpenExportModal,
   onOpenCommandPalette,
   onOpenShortcutsHelp,
+  onToggleTheme,
   onToggleSidebar,
 }: TopBarProps) {
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [localDarkTheme, setLocalDarkTheme] = useState<boolean>(() => isDarkThemeActive());
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  const darkActive = isDarkTheme ?? localDarkTheme;
+  const themeLabel = themeToggleLabel(darkActive);
+  const handleThemeToggle = () => {
+    if (onToggleTheme) {
+      onToggleTheme();
+    } else {
+      const next = toggleThemePreference();
+      setLocalDarkTheme(next === 'dark');
+    }
+  };
 
   useEffect(() => {
     if (!modeMenuOpen && !moreMenuOpen) return;
@@ -169,8 +187,21 @@ export function TopBar({
     <header className="relative h-12 shrink-0 bg-bar border-b border-rule px-3 lg:px-4 flex flex-nowrap items-center justify-between gap-2 z-40">
       {/* Left zone: Brand / Document switcher · Unified quiet sync status · Compact Work Mode pill */}
       <div className="flex items-center gap-1.5 min-w-0">
-        <span className="text-[15px] font-semibold tracking-tight text-heading whitespace-nowrap shrink-0">
-          TropWord
+        <span className="inline-flex items-center shrink-0 select-none">
+          <img
+            src={logoDataUri}
+            alt="TropWord"
+            width={Math.round(logoDimensions.width / 2)}
+            height={24}
+            className="tropword-logo tropword-logo-day"
+          />
+          <img
+            src={lightLogoDataUri}
+            alt="TropWord"
+            width={Math.round(logoDimensions.width / 2)}
+            height={24}
+            className="tropword-logo tropword-logo-night"
+          />
         </span>
         <span className="hidden sm:inline text-control/70 select-none shrink-0" aria-hidden="true">
           /
@@ -178,7 +209,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenDocPicker}
-          className="inline-flex items-center gap-1.5 h-8 px-1.5 lg:px-2 rounded-ui text-label font-medium text-ink hover:bg-selected transition-colors min-w-0 max-w-[180px] lg:max-w-[230px] xl:max-w-[280px]"
+          className="inline-flex items-center gap-1.5 h-8 px-1.5 lg:px-2 rounded-ui text-label font-medium text-ink hover:bg-selected transition-colors min-w-0 max-w-[156px] lg:max-w-[200px] xl:max-w-[260px]"
           title="Zmień lub wgraj plik .docx"
         >
           <FileText className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
@@ -252,7 +283,7 @@ export function TopBar({
             }}
             className={`inline-flex items-center gap-1 h-7 px-2 rounded-full text-meta font-medium transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
               !isRedlinePreview && mode === 'draft'
-                ? 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200/80 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700/60'
+                ? 'bg-check-soft text-check border border-check-strong hover:bg-check-strong/80'
                 : 'bg-selected/75 text-muted hover:text-heading hover:bg-selected border border-transparent'
             }`}
           >
@@ -264,7 +295,7 @@ export function TopBar({
             <div
               role="menu"
               aria-label="Tryb pracy dokumentu"
-              className="absolute left-0 mt-1.5 w-64 bg-card border border-edge rounded-ui shadow-dialog p-1 z-40"
+              className="absolute left-0 mt-1.5 w-64 bg-card border border-edge rounded-[12px] shadow-dialog p-1 z-40"
             >
               <button
                 type="button"
@@ -402,7 +433,7 @@ export function TopBar({
             <div
               role="menu"
               aria-label="Więcej akcji dokumentu"
-              className="absolute right-0 mt-1.5 w-64 bg-card border border-edge rounded-ui shadow-dialog p-1 z-40"
+              className="absolute right-0 mt-1.5 w-64 bg-card border border-edge rounded-[12px] shadow-dialog p-1 z-40"
             >
               <button
                 type="button"
@@ -505,6 +536,32 @@ export function TopBar({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          data-testid="theme-toggle-btn"
+          onClick={handleThemeToggle}
+          aria-label={themeLabel}
+          title={themeLabel}
+          className="inline-flex items-center justify-center w-8 h-8 action-ghost transition-colors shrink-0"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            className="w-4 h-4 fill-none stroke-current"
+            strokeWidth={1.7}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <g className="theme-moon">
+              <path d="M20.5 13A8.5 8.5 0 0 1 11 3.5 8.5 8.5 0 1 0 20.5 13Z" />
+            </g>
+            <g className="theme-sun">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" />
+            </g>
+          </svg>
+        </button>
 
         <button
           type="button"
