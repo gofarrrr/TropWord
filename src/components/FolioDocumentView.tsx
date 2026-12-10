@@ -48,6 +48,11 @@ import { FolioSync, type SyncView } from './folio-sync';
 import { CONFLICT_EDITS_TITLE, CONFLICT_LEFTOVER_MESSAGE, conflictEdits, docxParagraphTexts, textDiff, type ConflictEdit } from './conflict-edits';
 import { docxDirtyParagraphs } from './dirty-paragraphs';
 import { heldTexts, replayHeld, targetOf, withUnplaced, type HeldInput, type HeldItem, type ReplayIo, type ReplayView } from './held-replay';
+import {
+  buildActiveRevisionStyleCss,
+  FOLIO_NON_BODY_SELECTOR,
+  sanitizeRevisionIds,
+} from './active-revision-style';
 
 import type { FolioSyncBannerState } from './TopBar';
 export type { FolioSyncBannerState };
@@ -58,6 +63,8 @@ const ZOOM_PRESETS = [0.85, 1, 1.15, 1.25] as const;
 
 export interface FolioDocumentViewHandle {
   scrollToParaId(paraId: string): boolean;
+  /** Stage 3 #1a: scrolls directly to a body [data-revision-id] when mounted, falling back to scrollToParaId. */
+  scrollToAnchor(paraId: string, revisionIds?: number[]): boolean;
   /** Saves pending edits and waits for the hub (R3f item B); false: the window must not be left. */
   leave(): Promise<boolean>;
   /** R-WC3: exports the live in-window .docx bytes (including edits not yet accepted by the hub after an external disk change). */
@@ -76,6 +83,10 @@ interface Props {
   outlineOpen?: boolean;
   formattingOpen?: boolean;
   commentCount?: number;
+  /** Stage 3 #1a: numeric w:id values for the currently selected body tracked change card. */
+  activeRevisionIds?: number[];
+  /** Stage 3 #1b: fired when the user clicks a tracked change inside the A4 body page. */
+  onSelectRevisionFromPage?(revisionId: number): void;
   onNotice(message: string, kind?: 'info' | 'error'): void;
   /** R3h: the window's input choke point is listening (the app's connecting-screen counter can stop). */
   onInputGuard?(): void;
@@ -228,7 +239,7 @@ const REFUSE_ONLY = new Set(['keyup', 'keypress', 'dragover', 'compositionstart'
 const CLICK_EVENTS = ['mousedown', 'mouseup', 'click', 'dblclick'] as const;
 
 /** R3f allow-list: what is not the main body of the document (read-only in the window). */
-const NON_BODY = '[data-note-kind], .layout-page-header, .layout-page-footer, [data-hf-slot-kind], [data-hf-r-id], [data-hf-rid]';
+const NON_BODY = FOLIO_NON_BODY_SELECTOR;
 const isNonBody = (target: Element) => !!target.closest(NON_BODY) || (!!target.closest('.layout-page') && !target.closest('.layout-page-content'));
 
 /** Where the caret is: its paragraph (paraId), the offset in it and the text before it. */
@@ -318,6 +329,8 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
     outlineOpen = false,
     formattingOpen = false,
     commentCount = 0,
+    activeRevisionIds,
+    onSelectRevisionFromPage,
     onNotice,
     onInputGuard,
     onCommentsSidebarSurfaceChange,
@@ -355,8 +368,31 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
   onCommentsSurfaceRef.current = onCommentsSidebarSurfaceChange;
   const onSyncStatusChangeRef = useRef(onSyncStatusChange);
   onSyncStatusChangeRef.current = onSyncStatusChange;
+  const onSelectRevisionFromPageRef = useRef(onSelectRevisionFromPage);
+  onSelectRevisionFromPageRef.current = onSelectRevisionFromPage;
   const noticeRef = useRef(onNotice);
   noticeRef.current = onNotice;
+  const activeRevisionCss = useMemo(() => buildActiveRevisionStyleCss(activeRevisionIds), [activeRevisionIds]);
+
+  // Stage 3 #1b: capture-phase click on any body [data-revision-id] selects the matching card in InspectorPanel
+  // without interfering with Folio's native caret/focus behavior.
+  useEffect(() => {
+    const root = wrapper.current;
+    if (!root) return;
+    const onCaptureClick = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      const revEl = target.closest('[data-revision-id]');
+      if (!revEl || !root.contains(revEl) || isNonBody(revEl)) return;
+      const raw = revEl.getAttribute('data-revision-id');
+      if (!raw || !/^\d+$/.test(raw)) return;
+      const revId = Number(raw);
+      if (!Number.isSafeInteger(revId)) return;
+      onSelectRevisionFromPageRef.current?.(revId);
+    };
+    root.addEventListener('click', onCaptureClick, true);
+    return () => root.removeEventListener('click', onCaptureClick, true);
+  }, [initial]);
 
   // Lift live sync status up to TopBar once initial document bytes are mounted.
   useEffect(() => {
@@ -572,8 +608,9 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
   /** R3o B1/B2: types the held input (set up with the editor); `leaving`: whatever cannot be typed now is reported. */
   const replayRef = useRef<(leaving?: boolean) => void>(() => undefined);
 
-  useImperativeHandle(handle, () => ({
-    scrollToParaId: (paraId: string) => {
+  useImperativeHandle(handle, () => {
+    const scrollToParaIdProtected = (paraId: string): boolean => {
+      if (!paraId) return false;
       const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const keepOutsideEditor = !prevActive?.closest?.('.ProseMirror');
       const ok = editorRef.current?.scrollToParaId(paraId) ?? false;
@@ -601,28 +638,50 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
         window.requestAnimationFrame(restoreOutsideEditor);
       }
       return ok;
-    },
-    leave: () => syncRef.current.leave(),
-    exportCurrentBytes: async () => {
-      const buf = await editorRef.current?.save();
-      return buf ? new Uint8Array(buf) : null;
-    },
-    freeze: () => {
-      // R3o B1: a switch during a hold: what was held is typed now if the editor takes input (the switch then saves it
-      // before the window is left), the rest is shown to the lawyer, never dropped silently.
-      replayRef.current(true);
-      frozen.current = true;
-      setSwitching(true);
-    },
-    unfreeze: (report: boolean) => {
-      frozen.current = false;
-      setSwitching(false);
-      const refused = droppedInput.current;
-      droppedInput.current = 0;
-      if (report && refused > 0) setDropped((count) => count + refused);
-      return refused;
-    },
-  }), []);
+    };
+
+    const scrollToAnchor = (paraId: string, revisionIds?: number[]): boolean => {
+      const ids = sanitizeRevisionIds(revisionIds);
+      const root = wrapper.current;
+      if (ids.length > 0 && root) {
+        for (const id of ids) {
+          const matches = root.querySelectorAll<HTMLElement>(`.layout-page [data-revision-id="${id}"]`);
+          for (const el of matches) {
+            if (!isNonBody(el)) {
+              el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+              return true;
+            }
+          }
+        }
+      }
+      return scrollToParaIdProtected(paraId);
+    };
+
+    return {
+      scrollToParaId: scrollToParaIdProtected,
+      scrollToAnchor,
+      leave: () => syncRef.current.leave(),
+      exportCurrentBytes: async () => {
+        const buf = await editorRef.current?.save();
+        return buf ? new Uint8Array(buf) : null;
+      },
+      freeze: () => {
+        // R3o B1: a switch during a hold: what was held is typed now if the editor takes input (the switch then saves it
+        // before the window is left), the rest is shown to the lawyer, never dropped silently.
+        replayRef.current(true);
+        frozen.current = true;
+        setSwitching(true);
+      },
+      unfreeze: (report: boolean) => {
+        frozen.current = false;
+        setSwitching(false);
+        const refused = droppedInput.current;
+        droppedInput.current = 0;
+        if (report && refused > 0) setDropped((count) => count + refused);
+        return refused;
+      },
+    };
+  }, []);
 
   useEffect(() => {
     hubClient.watchDocument(docId, { flush: true });
@@ -1065,6 +1124,9 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
         className="relative flex-1 min-w-0 min-h-0 lexdocx-folio overflow-hidden"
         aria-busy={installing}
       >
+        {activeRevisionCss && (
+          <style data-testid="active-revision-style">{activeRevisionCss}</style>
+        )}
         {switching && (
           <div data-testid="folio-switching" className="absolute inset-0 z-40 cursor-wait" aria-hidden="true" />
         )}

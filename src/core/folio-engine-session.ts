@@ -512,14 +512,21 @@ export class FolioEngineSession implements EngineSession {
     return {
       ...snap,
       trackedChanges: snap.trackedChanges.map((change) => {
-        if (change.resolutionMessage) return change;
-        if (!change.partName || change.partName === 'word/document.xml') return change;
+        const isNonBodyPart = Boolean(change.partName && change.partName !== 'word/document.xml');
+        const isSpecialChange =
+          change.changeId.startsWith('part:') ||
+          change.changeId.startsWith('nested:') ||
+          change.changeId.startsWith('pkg:');
+        const revIds = !isNonBodyPart && !isSpecialChange ? this.revisionIds(change.changeId) : [];
+        const withRevisionIds = revIds.length > 0 ? { ...change, revisionIds: revIds } : change;
+        if (withRevisionIds.resolutionMessage) return withRevisionIds;
+        if (!isNonBodyPart) return withRevisionIds;
         return {
-          ...change,
+          ...withRevisionIds,
           resolutionMessage: FOLIO_STORY_RESOLUTION_MESSAGE,
           unsupportedActions: ['accept', 'reject'],
           canAcceptOnCleanExport:
-            change.canAcceptOnCleanExport ?? (change.author === 'Asystent' || change.author === lawyerAuthor),
+            withRevisionIds.canAcceptOnCleanExport ?? (withRevisionIds.author === 'Asystent' || withRevisionIds.author === lawyerAuthor),
         };
       }),
     };

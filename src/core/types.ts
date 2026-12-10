@@ -309,6 +309,8 @@ export interface TrackedChangeSummary {
   verifications: CitationVerification[];
   /** R4c: SHA-256 of the content of the change (the hub attaches it); the export confirmation is bound to it. */
   fingerprint?: string;
+  /** Stage 3 #1a (additive): numeric OOXML w:id values in word/document.xml belonging to this change (e.g. [delId, insId] for a replacement). */
+  revisionIds?: number[];
 }
 
 export interface DocumentMetadata {

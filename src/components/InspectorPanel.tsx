@@ -17,8 +17,10 @@ import {
 } from 'lucide-react';
 import {
   isChangeActionAvailable,
+  isCleanExportBlockedByChange,
   type AuditCheckType,
   type CommentThread,
+  type DocumentSnapshot,
   type LegalAuditOptions,
   type LegalAuditReport,
   type TrackedChangeSummary,
@@ -43,6 +45,15 @@ function formatCheckBadge(check: VerificationCheck): string {
   if (check.check === 'quotation') return `cytat: ${check.status}`;
   if (check.check === 'in_force') return `obowiązywanie: ${check.status}`;
   return 'Nierozpoznany rodzaj sprawdzenia.';
+}
+
+export interface ReviewHandoffExportInfo {
+  ready: boolean;
+  clientExportBlockers?: readonly string[];
+  cleanExportBlockers?: readonly string[];
+  openVerificationFlags: number;
+  hiddenText?: DocumentSnapshot['hiddenText'];
+  missingFonts?: DocumentSnapshot['missingFonts'];
 }
 
 interface InspectorPanelProps {
@@ -86,6 +97,12 @@ interface InspectorPanelProps {
   filterFocusNonce?: number;
   /** Desktop panel width in px (resizable via splitter in App). */
   width?: number;
+  /** Stage 3 #3: live export readiness summary for the calm "Gotowe -> Audyt -> Eksport" hand-off card. */
+  exportInfo?: ReviewHandoffExportInfo;
+  /** Stage 3 #3: opens ExportClientModal directly from the hand-off card. */
+  onOpenExportModal?: () => void;
+  /** Stage 3 #1b: true while focus is inside the ProseMirror document editor (review shortcuts A/R/J/K paused). */
+  editorHasFocus?: boolean;
 }
 
 export function InspectorPanel({
@@ -121,6 +138,9 @@ export function InspectorPanel({
   onStepChange,
   filterFocusNonce = 0,
   width,
+  exportInfo,
+  onOpenExportModal,
+  editorHasFocus = false,
 }: InspectorPanelProps) {
   const [uncontrolledScope, setUncontrolledScope] = useState<ReviewScope>('assistant');
   const [uncontrolledAuthor, setUncontrolledAuthor] = useState<string>('');
@@ -289,7 +309,7 @@ export function InspectorPanel({
     if (card && typeof card.scrollIntoView === 'function') {
       card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-  }, [activeChangeId, activeTab]);
+  }, [activeChangeId, activeTab, scope]);
 
   const visibleFindings = useMemo(() => {
     const byCategory = allAuditFindings.filter((f) =>
@@ -302,6 +322,46 @@ export function InspectorPanel({
   }, [allAuditFindings, auditFilter, auditOnlyNeedsAttention, search]);
 
   const auditTotalCount = audit?.summary.total ?? 0;
+  const auditPreSendCount =
+    audit?.summary.preSend ??
+    allAuditFindings.filter((f) => f.category === 'pre_send').length;
+
+  const ownAuthors = useMemo(
+    () => new Set(['Asystent', ...(lawyerAuthor ? [lawyerAuthor] : []), ...(confirmedAuthorAliases ?? [])]),
+    [lawyerAuthor, confirmedAuthorAliases],
+  );
+  const cleanBlockedByChange = useMemo(
+    () => trackedChanges.some((change) => isCleanExportBlockedByChange(change, lawyerAuthor ?? '', ownAuthors)),
+    [trackedChanges, lawyerAuthor, ownAuthors],
+  );
+  const handoffExportNotices = useMemo(() => {
+    const notices: string[] = [];
+    const clientBlockers = exportInfo?.clientExportBlockers ?? [];
+    const cleanBlockers = exportInfo?.cleanExportBlockers ?? [];
+    const openFlags = exportInfo?.openVerificationFlags ?? audit?.summary.openVerificationFlags ?? 0;
+    const hiddenMsg = exportInfo?.hiddenText?.message;
+    const nonHiddenClientBlockers = hiddenMsg
+      ? clientBlockers.filter((msg) => msg !== hiddenMsg)
+      : clientBlockers;
+    if (nonHiddenClientBlockers.length > 0) {
+      notices.push('Eksport dla drugiej strony zablokowany');
+    }
+    if (cleanBlockedByChange) {
+      notices.push('Eksport czysty zablokowany (zmiany innych autorów)');
+    } else if (cleanBlockers.length > 0 && (!hiddenMsg || cleanBlockers.some((msg) => msg !== hiddenMsg))) {
+      notices.push('Eksport czysty zablokowany');
+    }
+    if (openFlags > 0) {
+      notices.push(`Wymaga potwierdzenia: do sprawdzenia (${openFlags})`);
+    }
+    if (exportInfo?.hiddenText) {
+      notices.push(`Ukryty tekst w dokumencie (${exportInfo.hiddenText.places})`);
+    }
+    if ((exportInfo?.missingFonts?.length ?? 0) > 0) {
+      notices.push(`Czcionki spoza zestawu PDF (${exportInfo!.missingFonts!.length})`);
+    }
+    return notices;
+  }, [exportInfo, audit?.summary.openVerificationFlags, cleanBlockedByChange]);
 
   return (
     <aside
@@ -739,6 +799,94 @@ export function InspectorPanel({
                     Wyczyść filtry
                   </button>
                 </div>
+              ) : scope === 'assistant' ? (
+                <div
+                  data-testid="review-handoff-card"
+                  className="bg-paper border border-rule rounded-ui p-3 space-y-2.5 text-label"
+                >
+                  {/* Step 1: Zmiany Asystenta */}
+                  <div className="space-y-1">
+                    <div className="flex items-start gap-2">
+                      <span className="font-mono text-meta text-muted shrink-0 leading-5" aria-hidden="true">
+                        ✓
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-medium text-heading">
+                          {trackedChanges.length > 0
+                            ? 'Brak otwartych zmian Asystenta'
+                            : 'Brak otwartych propozycji zmian'}
+                        </p>
+                        <p className="text-meta text-muted leading-relaxed">
+                          {trackedChanges.length > 0
+                            ? `Zmiany Asystenta rozstrzygnięte · zostało: ${polishCount(trackedChanges.length, 'zmiana innego autora', 'zmiany innych autorów', 'zmian innych autorów')}. Wybierz „Wszystkie”, aby zobaczyć zmiany pozostałych autorów.`
+                            : 'Wszystkie zmiany zostały rozstrzygnięte.'}
+                        </p>
+                        {trackedChanges.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setScope('all')}
+                            className="inline-flex items-center px-2 py-0.5 text-meta font-medium action-secondary transition-colors"
+                          >
+                            {`Pokaż Wszystkie (${trackedChanges.length})`}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Step 2: Audyt przed wysłaniem */}
+                  <div className="pt-2.5 border-t border-rule flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-heading">Audyt przed wysłaniem</p>
+                      <p className="text-meta text-muted tabular-nums">
+                        {auditTotalCount === 0
+                          ? 'Uwagi audytu: 0'
+                          : auditPreSendCount > 0
+                            ? `Uwagi audytu: ${auditTotalCount} (przed wysłaniem: ${auditPreSendCount})`
+                            : `Uwagi audytu: ${auditTotalCount}`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuditFilter(auditPreSendCount > 0 ? 'pre_send' : 'all');
+                        onChangeTab('audit');
+                      }}
+                      className="px-2.5 py-1 text-meta font-medium action-secondary transition-colors shrink-0"
+                    >
+                      Otwórz audyt
+                    </button>
+                  </div>
+
+                  {/* Step 3: Eksport */}
+                  <div className="pt-2.5 border-t border-rule space-y-1.5">
+                    <p className="font-medium text-heading">Eksport</p>
+                    {exportInfo && !exportInfo.ready ? (
+                      <p className="text-meta text-muted">Sprawdzam warunki eksportu…</p>
+                    ) : handoffExportNotices.length > 0 ? (
+                      <ul className="space-y-0.5 text-meta text-muted">
+                        {handoffExportNotices.map((item) => (
+                          <li key={item}>· {item}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-meta text-muted">
+                        Gotowe do wygenerowania pliku .klient.docx lub .final.docx.
+                      </p>
+                    )}
+                    {onOpenExportModal && (
+                      <button
+                        type="button"
+                        data-testid="handoff-export-btn"
+                        aria-label="Otwórz okno eksportu"
+                        onClick={onOpenExportModal}
+                        className="px-2.5 py-1 text-meta font-medium action-secondary transition-colors"
+                      >
+                        Eksportuj dla klienta
+                      </button>
+                    )}
+                  </div>
+                </div>
               ) : scope === 'needs_attention' && visibleAttentionAuditFindings.length > 0 ? (
                 <div className="px-4 py-5 text-center space-y-1">
                   <p className="text-label font-medium text-heading">
@@ -879,30 +1027,40 @@ export function InspectorPanel({
                     {change.resolutionMessage ? (
                       <p className="mt-2 text-meta text-danger">{change.resolutionMessage}</p>
                     ) : isSelected ? (
-                      <div className="mt-2.5 flex items-center gap-1.5">
-                        {isChangeActionAvailable(change, 'accept') && (
-                          <button
-                            type="button"
-                            onClick={() => onAcceptChange(change.changeId)}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-label font-medium text-confirm bg-confirm-soft hover:bg-confirm-strong border border-confirm-strong rounded-ui transition-colors"
+                      <>
+                        <div className="mt-2.5 flex items-center gap-1.5">
+                          {isChangeActionAvailable(change, 'accept') && (
+                            <button
+                              type="button"
+                              onClick={() => onAcceptChange(change.changeId)}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-label font-medium text-confirm bg-confirm-soft hover:bg-confirm-strong border border-confirm-strong rounded-ui transition-colors"
+                            >
+                              <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Przyjmij</span>
+                              <kbd className="ml-0.5 font-mono text-[10px] opacity-65">A</kbd>
+                            </button>
+                          )}
+                          {isChangeActionAvailable(change, 'reject') && (
+                            <button
+                              type="button"
+                              onClick={() => onRejectChange(change.changeId)}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-label font-medium text-danger bg-card hover:bg-danger-soft border border-edge hover:border-danger-strong rounded-ui transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>Odrzuć</span>
+                              <kbd className="ml-0.5 font-mono text-[10px] opacity-65">R</kbd>
+                            </button>
+                          )}
+                        </div>
+                        {editorHasFocus && (
+                          <p
+                            data-testid="editor-focus-hint"
+                            className="mt-1.5 text-[11px] leading-4 text-muted"
                           >
-                            <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span>Przyjmij</span>
-                            <kbd className="ml-0.5 font-mono text-[10px] opacity-65">A</kbd>
-                          </button>
+                            Kursor w dokumencie — kliknij panel lub naciśnij Esc, aby używać skrótów A / R
+                          </p>
                         )}
-                        {isChangeActionAvailable(change, 'reject') && (
-                          <button
-                            type="button"
-                            onClick={() => onRejectChange(change.changeId)}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-label font-medium text-danger bg-card hover:bg-danger-soft border border-edge hover:border-danger-strong rounded-ui transition-colors"
-                          >
-                            <X className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span>Odrzuć</span>
-                            <kbd className="ml-0.5 font-mono text-[10px] opacity-65">R</kbd>
-                          </button>
-                        )}
-                      </div>
+                      </>
                     ) : (
                       <div className="mt-2 flex items-center gap-2 pt-0.5">
                         {isChangeActionAvailable(change, 'accept') && (

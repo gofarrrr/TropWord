@@ -149,22 +149,56 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<'changes' | 'audit'>('changes');
   const [highlightedAnchorId, setHighlightedAnchorId] = useState<string | null>(null);
   const [activeChangeId, setActiveChangeId] = useState<string | null>(null);
+  const [editorHasFocus, setEditorHasFocus] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isAuditing, setIsAuditing] = useState(false);
 
   const [showExportModal, setShowExportModal] = useState(false);
-  // EKS-08: a snapshot sent after an operation does not carry the lists of what blocks each export. While the export
-  // screen is open, they are asked for each revision; the screen keeps both buttons off until they arrive.
+  const hasOpenAssistantChanges = useMemo(
+    () => Boolean(snapshot?.trackedChanges.some((c) => c.author === 'Asystent')),
+    [snapshot?.trackedChanges],
+  );
+  // EKS-08 + Stage 3 #3: a snapshot sent after an operation does not carry the lists of what blocks each export.
+  // Fetch them while the export screen is open OR when Assistant changes hit 0 (so the hand-off card reflects real exportInfo).
   useEffect(() => {
-    if (!showExportModal || !model || !snapshot) return;
+    const needsExportInfo = showExportModal || (!hasOpenAssistantChanges && !redlinePreview);
+    if (!needsExportInfo || !model || !snapshot) return;
     if (snapshot.exportInfoRevision === snapshot.docRevision) return;
     let current = true;
-    hubClient.getExportInfo(model.docId).then((info) => {
+    const requestedDocId = model.docId;
+    hubClient.getExportInfo(requestedDocId).then((info) => {
       if (!current) return;
-      setSnapshot((previous) => (previous && previous.docRevision === info.docRevision ? { ...previous, ...info } : previous));
+      setSnapshot((previous) =>
+        previous && previous.docId === requestedDocId && previous.docRevision === info.docRevision
+          ? { ...previous, ...info }
+          : previous,
+      );
     }).catch(() => undefined);
     return () => { current = false; };
-  }, [showExportModal, model?.docId, snapshot?.docRevision, snapshot?.exportInfoRevision]);
+  }, [showExportModal, hasOpenAssistantChanges, redlinePreview, model?.docId, snapshot?.docRevision, snapshot?.exportInfoRevision]);
+
+  // Stage 3 #1b: track whether focus currently sits inside Folio's .ProseMirror editor so InspectorPanel can show a calm shortcut hint.
+  useEffect(() => {
+    const syncFocus = () => {
+      setEditorHasFocus(Boolean(document.activeElement?.closest?.('.ProseMirror')));
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      setEditorHasFocus(Boolean(target?.closest?.('.ProseMirror') || document.activeElement?.closest?.('.ProseMirror')));
+    };
+    const onFocusOut = () => {
+      window.requestAnimationFrame(syncFocus);
+    };
+    syncFocus();
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
+    window.addEventListener('blur', syncFocus);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+      window.removeEventListener('blur', syncFocus);
+    };
+  }, []);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [showDocPicker, setShowDocPicker] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
@@ -353,20 +387,42 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setShowExportModal(false);
-        setShowMcpModal(false);
-        setShowDocPicker(false);
-        setShowCompareModal(false);
-        setShowCommandPalette(false);
-        if (diskCompareRef.current) {
-          compareSeq.current += 1;
-          setDiskCompare(null);
-          setCompareLeftPolicy(null);
-          setCompareRightPolicy(null);
-          setCompareOverwrite(false);
-          setCompareResult(null);
-          setCompareError(null);
-          setIsComparing(false);
+        const hadAppModal =
+          showExportModal ||
+          showMcpModal ||
+          showDocPicker ||
+          showCompareModal ||
+          showCommandPalette ||
+          Boolean(diskCompareRef.current);
+        if (hadAppModal) {
+          setShowExportModal(false);
+          setShowMcpModal(false);
+          setShowDocPicker(false);
+          setShowCompareModal(false);
+          setShowCommandPalette(false);
+          if (diskCompareRef.current) {
+            compareSeq.current += 1;
+            setDiskCompare(null);
+            setCompareLeftPolicy(null);
+            setCompareRightPolicy(null);
+            setCompareOverwrite(false);
+            setCompareResult(null);
+            setCompareError(null);
+            setIsComparing(false);
+          }
+          return;
+        }
+        // Stage 3 #1b: when no modal/popover/find-dialog is open and focus sits in .ProseMirror,
+        // Escape cleanly blurs the editor so the lawyer can immediately resume J/K/A/R review.
+        // Note: ProseMirror's BaseKeymap binds Escape to selectParentNode (which calls preventDefault),
+        // while open popovers/menus call stopPropagation() in capture phase and never reach this listener.
+        const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (
+          activeEl?.closest('.ProseMirror') &&
+          !document.querySelector('[role="dialog"], [role="menu"], .docx-find-replace-dialog')
+        ) {
+          activeEl.blur();
+          setEditorHasFocus(false);
         }
         return;
       }
@@ -467,7 +523,14 @@ export default function App() {
 
   const handleJumpToAnchor = (anchorId: string, changeId?: string, options?: { silent?: boolean }) => {
     if (ui === 'folio' && model) {
-      // The change card scrolls folio's window to the paragraph by its w14:paraId (UI: panel stays the place of decisions).
+      const targetChange = changeId ? snapshot?.trackedChanges.find((c) => c.changeId === changeId) : undefined;
+      const targetRevisionIds = targetChange?.revisionIds;
+      if (changeId) setActiveChangeId(changeId);
+      // Stage 3 #1a: if the body [data-revision-id] element is already mounted, scroll directly to it without touching ProseMirror focus.
+      if (targetRevisionIds && targetRevisionIds.length > 0 && folioRef.current?.scrollToAnchor('', targetRevisionIds)) {
+        return;
+      }
+      // Fallback: scroll folio's window to the paragraph by its w14:paraId (UI: panel stays the place of decisions).
       void hubClient.paraIdMap(model.docId).then(({ paraIds }) => {
         const paraId = paraIds[anchorId];
         if (!paraId) {
@@ -476,10 +539,10 @@ export default function App() {
           }
           return;
         }
-        if (!folioRef.current?.scrollToParaId(paraId)) {
+        if (!folioRef.current?.scrollToAnchor(paraId, targetRevisionIds)) {
           if (options?.silent) {
             window.setTimeout(() => {
-              folioRef.current?.scrollToParaId(paraId);
+              folioRef.current?.scrollToAnchor(paraId, targetRevisionIds);
             }, 150);
           } else {
             notify(`Nie udało się przewinąć okna do akapitu ${anchorId} (brak identyfikatora akapitu w kopii roboczej).`, 'error');
@@ -490,7 +553,6 @@ export default function App() {
           notify(err instanceof Error ? err.message : 'Nie udało się przewinąć okna.', 'error');
         }
       });
-      if (changeId) setActiveChangeId(changeId);
       return;
     }
     setHighlightedAnchorId(null);
@@ -814,6 +876,56 @@ export default function App() {
     onRejectChange: handleRejectChange,
     onNotify: notify,
   });
+
+  // Stage 3 #1a: numeric revision IDs of the currently selected body tracked change card (for canvas outline).
+  const activeRevisionIds = useMemo(() => {
+    if (!activeChangeId || !snapshot) return undefined;
+    const active = snapshot.trackedChanges.find((c) => c.changeId === activeChangeId);
+    if (!active) return undefined;
+    if (active.revisionIds && active.revisionIds.length > 0) return active.revisionIds;
+    if (!active.partName || active.partName === 'word/document.xml') {
+      const match = /^chg_(\d+)$/.exec(active.changeId);
+      if (match) return [Number(match[1])];
+    }
+    return undefined;
+  }, [activeChangeId, snapshot]);
+
+  // Stage 3 #1b: clicking a tracked change inside the A4 page selects its matching card in InspectorPanel.
+  const reviewScope = reviewFlow.inspectorProps.reviewScope;
+  const onChangeReviewScope = reviewFlow.inspectorProps.onChangeReviewScope;
+  const handleSelectRevisionFromPage = useCallback((revId: number) => {
+    if (!snapshot) return;
+    const matched = snapshot.trackedChanges.find(
+      (c) => c.revisionIds?.includes(revId) || c.changeId === `chg_${revId}`,
+    );
+    if (!matched) return;
+    setActiveChangeId(matched.changeId);
+    if (matched.anchorId) {
+      setHighlightedAnchorId(matched.anchorId);
+    }
+    if (sidebarOpenRef.current) {
+      setInspectorTab('changes');
+    }
+    if (matched.author !== 'Asystent' && reviewScope === 'assistant') {
+      onChangeReviewScope('all');
+    }
+  }, [snapshot, reviewScope, onChangeReviewScope]);
+
+  // Stage 3 #3: real export readiness summary passed to InspectorPanel's calm hand-off card.
+  const handoffExportInfo = useMemo(
+    () =>
+      snapshot
+        ? {
+            ready: snapshot.exportInfoRevision === snapshot.docRevision,
+            clientExportBlockers: snapshot.clientExportBlockers,
+            cleanExportBlockers: snapshot.cleanExportBlockers,
+            openVerificationFlags: audit?.summary.openVerificationFlags ?? 0,
+            hiddenText: snapshot.hiddenText,
+            missingFonts: snapshot.missingFonts,
+          }
+        : undefined,
+    [snapshot, audit?.summary.openVerificationFlags],
+  );
 
   const handleAcceptAllByAuthor = async (author: string) => {
     if (!model) return;
@@ -1597,6 +1709,8 @@ export default function App() {
                 outlineOpen={outlineOpen}
                 formattingOpen={formattingOpen}
                 commentCount={snapshot.comments.length}
+                activeRevisionIds={activeRevisionIds}
+                onSelectRevisionFromPage={handleSelectRevisionFromPage}
                 onNotice={notify}
                 onInputGuard={() => setInputGuarded(true)}
                 onCommentsSidebarSurfaceChange={handleCommentsSidebarSurfaceChange}
@@ -1717,6 +1831,9 @@ export default function App() {
                 confirmedAuthorAliases={snapshot?.confirmedAuthorAliases}
                 filterFocusNonce={filterFocusNonce}
                 width={inspectorWidth}
+                exportInfo={handoffExportInfo}
+                onOpenExportModal={() => setShowExportModal(true)}
+                editorHasFocus={editorHasFocus}
                 {...reviewFlow.inspectorProps}
               />
             )}

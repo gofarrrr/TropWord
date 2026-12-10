@@ -5,6 +5,7 @@ import {
   Check,
   CheckCheck,
   CheckCircle2,
+  ChevronDown,
   Download,
   Lock,
   ShieldCheck,
@@ -171,6 +172,15 @@ export function ExportClientModal({
   const hiddenDecision = hiddenText && hiddenChoice?.fingerprint === hiddenText.fingerprint ? hiddenChoice : null;
   const selection = useMemo(() => threadSelection(seenThreads, assistantThreads), [seenThreads, assistantThreads]);
   const chosenThreads = selection.chosen;
+  const [threadsExpanded, setThreadsExpanded] = useState<boolean>(
+    () => initialIncludeAssistantComments || chosenThreads.length > 0 || selection.changed.length > 0,
+  );
+  useEffect(() => {
+    if (includeAssistantComments || chosenThreads.length > 0 || selection.changed.length > 0) {
+      setThreadsExpanded(true);
+    }
+  }, [includeAssistantComments, chosenThreads.length, selection.changed.length]);
+  const includedThreadCount = includeAssistantComments ? assistantThreads.length : chosenThreads.length;
   const [resultRevision, setResultRevision] = useState<number | undefined>(initialResultRevision);
   const [isExporting, setIsExporting] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -252,7 +262,13 @@ export function ExportClientModal({
     }
   }
 
+  const cleanBlockerRef = useRef<HTMLDivElement>(null);
   const isCleanHardBlocked = mode === 'clean' && cleanExportChanges.length > 0;
+  useEffect(() => {
+    if (mode === 'clean' && isCleanHardBlocked) {
+      cleanBlockerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [mode, isCleanHardBlocked]);
   const listedBlockers = mode === 'clean'
     ? (cleanExportBlockers ?? clientExportBlockers)
     : (includeAssistantComments || chosenThreads.length > 0) && clientExportBlockersWithComments ? clientExportBlockersWithComments : clientExportBlockers;
@@ -397,7 +413,7 @@ export function ExportClientModal({
     >
       <div className="w-full max-w-2xl max-h-[90vh] bg-card border border-rule rounded-[12px] shadow-dialog flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-rule flex items-center justify-between gap-4 shrink-0">
+        <div className="px-5 py-3 border-b border-rule flex items-center justify-between gap-4 shrink-0">
           <div>
             <h2 id="export-modal-title" className="text-dialog-title font-medium text-heading">
               Eksportuj dla klienta
@@ -407,23 +423,23 @@ export function ExportClientModal({
             type="button"
             onClick={onClose}
             aria-label="Zamknij okno eksportu"
-            className="p-2 text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors"
+            className="p-1.5 text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div className="flex-1 overflow-y-auto p-6 space-y-5 text-ui">
+          <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3.5 text-ui">
             {/* Open verification flags safety gate (PRD §4.6) */}
             {openVerificationFlags > 0 && (
-              <div className="p-4 bg-check-soft border border-check-strong rounded-ui space-y-2.5">
-                <div className="flex items-start gap-2.5">
+              <div className="p-3 bg-check-soft border border-check-strong rounded-ui space-y-2">
+                <div className="flex items-start gap-2">
                   <AlertTriangle
                     className="w-4 h-4 text-check shrink-0 mt-0.5"
                     aria-hidden="true"
                   />
-                  <div className="text-label text-check space-y-1">
+                  <div className="text-label text-check space-y-0.5">
                     <p className="font-medium">
                       Liczba miejsc oznaczonych jako „do sprawdzenia”: {openVerificationFlags}.
                     </p>
@@ -433,7 +449,7 @@ export function ExportClientModal({
                     <p>Sprawdź te miejsca przed wysłaniem pliku poza kancelarię.</p>
                   </div>
                 </div>
-                <label className="flex items-start gap-2 pt-1 text-label text-check cursor-pointer">
+                <label className="flex items-start gap-2 pt-0.5 text-label text-check cursor-pointer">
                   <input
                     type="checkbox"
                     checked={confirmedFlags}
@@ -448,7 +464,7 @@ export function ExportClientModal({
             )}
 
             {/* Lawyer author name input */}
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <label
                 htmlFor="lawyer-author-input"
                 className="block text-label font-medium text-ink"
@@ -462,19 +478,19 @@ export function ExportClientModal({
                 onChange={(e) => setLawyerAuthor(e.target.value)}
                 placeholder="np. r.pr. Jan Kowalski"
                 required
-                className="w-full px-3 py-2 field text-ui"
+                className="w-full px-3 py-1.5 field text-ui"
               />
               {assistantName ? <p className="text-label text-danger">{assistantExportNameMessage}</p> : null}
             </div>
 
             {/* 2 Export Modes */}
-            <fieldset className="space-y-2.5">
+            <fieldset className="space-y-2">
               <legend className="text-label font-medium text-ink mb-1">
                 Tryb pliku wyjściowego
               </legend>
 
               <label
-                className={`flex items-start gap-3 p-3.5 border rounded-ui cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 p-2.5 border rounded-ui cursor-pointer transition-colors ${
                   mode === 'redline'
                     ? 'border-ink bg-selected'
                     : 'border-edge hover:bg-surface'
@@ -496,7 +512,7 @@ export function ExportClientModal({
                     Wersja ze śledzonymi zmianami (dla drugiej strony)
                   </div>
                   <div className="font-mono text-meta text-muted">{stem}.klient.docx</div>
-                  <p className="text-muted leading-relaxed pt-0.5">
+                  <p className="text-muted leading-snug pt-0.5">
                     {result?.mode === 'redline'
                       ? 'Ta wersja jest gotowa do pobrania.'
                       : 'Zachowuje oryginalne części dokumentu i otwarte zmiany. Zamienia wyłącznie autora Asystent na nazwisko prawnika, także w wykazie osób, komentarzach, właściwościach dokumentu i danych dodatkowych, oraz ustawia datę zmian Asystenta na czas eksportu do pełnej minuty, sekundy są pomijane.'}
@@ -505,7 +521,7 @@ export function ExportClientModal({
               </label>
 
               <label
-                className={`flex items-start gap-3 p-3.5 border rounded-ui cursor-pointer transition-colors ${
+                className={`flex items-start gap-2.5 p-2.5 border rounded-ui cursor-pointer transition-colors ${
                   mode === 'clean'
                     ? 'border-ink bg-selected'
                     : 'border-edge hover:bg-surface'
@@ -527,7 +543,7 @@ export function ExportClientModal({
                     Wersja czysta (finalna do podpisu)
                   </div>
                   <div className="font-mono text-meta text-muted">{stem}.final.docx</div>
-                  <p className="text-muted leading-relaxed pt-0.5">
+                  <p className="text-muted leading-snug pt-0.5">
                     {result?.mode === 'clean'
                       ? 'Ta wersja jest gotowa do pobrania.'
                       : 'Przyjmuje zmiany własne i Asystenta oraz usuwa komentarze robocze.'}
@@ -553,9 +569,9 @@ export function ExportClientModal({
               <div
                 role="status"
                 aria-label="Ostrzeżenie o czcionkach PDF"
-                className="p-3.5 bg-check-soft border border-check-strong rounded-ui space-y-1.5 text-label text-check"
+                className="p-3 bg-check-soft border border-check-strong rounded-ui space-y-1 text-label text-check"
               >
-                <div className="flex items-start gap-2.5">
+                <div className="flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-check shrink-0 mt-0.5" aria-hidden="true" />
                   <div className="space-y-1">
                     <p className="font-medium">
@@ -582,7 +598,7 @@ export function ExportClientModal({
               assistantCommentCount === 0 ? (
                 <p className="text-label text-ink">Liczba komentarzy Asystenta w pliku: 0.</p>
               ) : (
-                <div className="p-3.5 border border-edge rounded-ui space-y-2 text-label">
+                <div className="p-3 border border-edge rounded-ui space-y-1.5 text-label">
                   <p className="text-ink">
                     {`Komentarze Asystenta w tej wersji: ${assistantCommentCount}. Domyślnie są wewnętrzne i nie trafią do drugiej strony.`}
                   </p>
@@ -592,31 +608,59 @@ export function ExportClientModal({
                       name="include-assistant-comments"
                       type="checkbox"
                       checked={includeAssistantComments}
-                      onChange={(e) => setIncludeAssistantComments(e.target.checked)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIncludeAssistantComments(checked);
+                        if (checked) setThreadsExpanded(true);
+                      }}
                       className="mt-0.5 accent-primary"
                     />
                     <span>{`Dołącz komentarze Asystenta do wersji dla drugiej strony (liczba komentarzy: ${assistantCommentCount})`}</span>
                   </label>
-                  {!includeAssistantComments && assistantThreads.length > 0 && (
-                    <fieldset className="space-y-1.5">
-                      <legend className="text-ink">Albo wybierz wątki, które trafią do drugiej strony (wątek idzie w całości, razem z odpowiedziami):</legend>
-                      {assistantThreads.map((thread) => (
-                        <label key={thread.id} className="flex items-start gap-2 cursor-pointer text-ink">
-                          <input
-                            id={`include-thread-${thread.id}`}
-                            type="checkbox"
-                            checked={chosenThreads.includes(thread.id)}
-                            onChange={(e) => setSeenThreads((prev) => {
-                              const { [thread.id]: _removed, ...rest } = prev;
-                              return e.target.checked ? { ...rest, [thread.id]: thread.fingerprint } : rest;
-                            })}
-                            className="mt-0.5 accent-primary"
-                          />
-                          <span>{`${thread.preview} (komentarze w wątku: ${thread.comments}${thread.repliesByOthers > 0 ? `, w tym odpowiedzi innych autorów: ${thread.repliesByOthers}` : ''})`}</span>
-                          {selection.changed.includes(thread.id) && <span className="text-check font-medium">zmienił się — sprawdź ponownie</span>}
-                        </label>
-                      ))}
-                    </fieldset>
+                  {assistantThreads.length > 0 && (
+                    <details
+                      data-testid="export-comment-threads-details"
+                      open={threadsExpanded}
+                      onToggle={(e) => setThreadsExpanded(e.currentTarget.open)}
+                      className="pt-1 border-t border-rule"
+                    >
+                      <summary className="cursor-pointer select-none text-meta font-medium text-ink hover:text-heading list-none flex items-center justify-between gap-2 py-0.5 [&::-webkit-details-marker]:hidden">
+                        <span>
+                          {includedThreadCount > 0
+                            ? `Wybierz konkretne wątki (Wysyłasz ${includedThreadCount} z ${assistantThreads.length} komentarzy)`
+                            : `Wybierz konkretne wątki (0 z ${assistantThreads.length} — pozostają wewnętrzne)`}
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 text-muted shrink-0 transition-transform ${threadsExpanded ? 'rotate-180' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </summary>
+                      <fieldset className="mt-1.5 space-y-1.5 pl-0.5">
+                        <legend className="text-meta text-muted mb-1">
+                          Albo wybierz wątki, które trafią do drugiej strony (wątek idzie w całości, razem z odpowiedziami):
+                        </legend>
+                        {assistantThreads.map((thread) => (
+                          <label key={thread.id} className="flex items-start gap-2 cursor-pointer text-ink">
+                            <input
+                              id={`include-thread-${thread.id}`}
+                              type="checkbox"
+                              checked={includeAssistantComments || chosenThreads.includes(thread.id)}
+                              disabled={includeAssistantComments}
+                              onChange={(e) => {
+                                if (e.target.checked) setThreadsExpanded(true);
+                                setSeenThreads((prev) => {
+                                  const { [thread.id]: _removed, ...rest } = prev;
+                                  return e.target.checked ? { ...rest, [thread.id]: thread.fingerprint } : rest;
+                                });
+                              }}
+                              className="mt-0.5 accent-primary"
+                            />
+                            <span>{`${thread.preview} (komentarze w wątku: ${thread.comments}${thread.repliesByOthers > 0 ? `, w tym odpowiedzi innych autorów: ${thread.repliesByOthers}` : ''})`}</span>
+                            {selection.changed.includes(thread.id) && <span className="text-check font-medium">zmienił się — sprawdź ponownie</span>}
+                          </label>
+                        ))}
+                      </fieldset>
+                    </details>
                   )}
                   {!includeAssistantComments && chosenThreads.length > 0 && (
                     <p className="text-check">
@@ -633,7 +677,7 @@ export function ExportClientModal({
             )}
 
             {hiddenText && (
-              <fieldset className="p-3.5 border border-check-strong rounded-ui space-y-2 text-label">
+              <fieldset className="p-3 border border-check-strong rounded-ui space-y-1.5 text-label">
                 <legend className="px-1 font-medium text-check">{`Tekst ukryty w dokumencie (liczba miejsc: ${hiddenText.places})`}</legend>
                 <p className="text-ink">{`Miejsca: ${hiddenText.locations.join('; ')}. Sprawdzono przebiegi z ukrytym formatowaniem ustawionym bezpośrednio na tekście (nie w stylach): tekst, tekst usunięty, kody pól, symbole i tekst równań.`}</p>
                 {(hiddenText.previews ?? []).length > 0 && (
@@ -660,7 +704,7 @@ export function ExportClientModal({
                 role="region"
                 aria-label="Ostrzeżenie o aliasach autora przed eksportem"
                 data-testid="export-author-alias-warning"
-                className="p-4 bg-check-soft border border-check-strong rounded-ui space-y-3 text-label text-check"
+                className="p-3 bg-check-soft border border-check-strong rounded-ui space-y-2 text-label text-check"
               >
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-check shrink-0 mt-0.5" aria-hidden="true" />
@@ -740,7 +784,7 @@ export function ExportClientModal({
             )}
 
             {exportBlockers?.length ? (
-              <div role="alert" className="p-4 space-y-1 bg-danger-soft border border-danger-strong rounded-ui text-label text-danger">
+              <div role="alert" className="p-3 space-y-1 bg-danger-soft border border-danger-strong rounded-ui text-label text-danger">
                 {exportBlockers.map((message) => <p key={message}>{message}</p>)}
               </div>
             ) : null}
@@ -748,9 +792,10 @@ export function ExportClientModal({
             {/* PRD review pkt 1: Hard Block panel for open foreign Track Changes (NO checkbox bypass!) */}
             {isCleanHardBlocked && (
               <div
+                ref={cleanBlockerRef}
                 role="region"
                 aria-label="Blokada eksportu czystego"
-                className="p-4 bg-danger-soft border border-danger-strong rounded-ui space-y-3"
+                className="p-3 bg-danger-soft border border-danger-strong rounded-ui space-y-2.5"
               >
                 <div className="flex items-start gap-2.5">
                   <Lock className="w-4 h-4 text-danger shrink-0 mt-0.5" aria-hidden="true" />
@@ -1038,18 +1083,18 @@ export function ExportClientModal({
           </div>
 
           {/* Pinned Footer Buttons */}
-          <div className="px-6 py-3 border-t border-rule bg-surface shrink-0 flex items-center justify-end gap-2.5">
+          <div className="px-5 py-2.5 border-t border-rule bg-surface shrink-0 flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-label font-medium text-ink hover:bg-selected rounded-ui transition-colors"
+              className="px-3.5 py-1.5 text-label font-medium text-ink hover:bg-selected rounded-ui transition-colors"
             >
               Zamknij
             </button>
             <button
               type="submit"
               disabled={!canProceed || (Boolean(docxExistsResult) && !docxOverwrite)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-label font-medium action-primary transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-label font-medium action-primary transition-colors"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>
@@ -1070,7 +1115,7 @@ export function ExportClientModal({
                       warningConfirmation: pdfWarningResult.warningConfirmation,
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-label font-medium text-on-primary bg-check hover:bg-primary rounded-ui transition-colors disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-label font-medium text-on-primary bg-check hover:bg-primary rounded-ui transition-colors disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{isExportingPdf ? 'Zapisywanie PDF…' : 'Zapisz mimo to'}</span>
@@ -1080,7 +1125,7 @@ export function ExportClientModal({
                   type="button"
                   disabled={!canProceed || (Boolean(pdfExistsResult) && !pdfOverwrite)}
                   onClick={() => void handleExportPdfClick()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-label font-medium text-ink bg-paper hover:bg-selected border border-rule rounded-ui transition-colors disabled:text-muted disabled:bg-surface"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-label font-medium text-ink bg-paper hover:bg-selected border border-rule rounded-ui transition-colors disabled:text-muted disabled:bg-surface"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{isExportingPdf ? 'Zapisywanie PDF…' : 'Zapisz PDF'}</span>
