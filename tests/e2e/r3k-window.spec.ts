@@ -103,6 +103,7 @@ test.describe('R3k late save', () => {
       });
       await page.keyboard.type('spoznionyq', { delay: 10 });
       await held;
+      await page.getByTestId('toggle-formatting-btn').click();
       await page.getByTestId('folio-view').getByRole('button', { name: 'Lista numerowana' }).click();
       await page.waitForTimeout(20_000);
       await expectSavedClean(page, 'late save, then the numbered list');
@@ -126,6 +127,7 @@ test.describe('R3k B2', () => {
       const hub = await startHub([fixture]);
       try {
         const docId = await openFixture(page, hub, fixture);
+        await page.getByTestId('toggle-formatting-btn').click();
         const view = page.getByTestId('folio-view');
         const undo = () => view.getByRole('button', { name: 'Cofnij' }).click();
         const redo = () => view.getByRole('button', { name: 'Wykonaj ponownie' }).click();

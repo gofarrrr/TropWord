@@ -89,6 +89,7 @@ test.describe('R3h', () => {
         await page.goto(hub.launchUrl);
         await expect(page.getByTestId('folio-view')).toBeVisible({ timeout: 30_000 });
         await page.waitForTimeout(1500);
+        await page.getByTestId('toggle-formatting-btn').click();
         // The synthetic fixtures define "Heading" (not "Heading 1/2"); genb-gen defines no heading style at all.
         const styles = await styleNames(page);
         const h1 = ['Nagłówek 1', 'Heading 1', 'Heading'].find((name) => styles.includes(name)) ?? null;
@@ -144,7 +145,8 @@ test.describe('R3h', () => {
       const before = new Set(fs.readdirSync(hub.workspace));
       await caretInBody(page);
       await page.keyboard.type(' kopiaq', { delay: 5 });
-      await page.getByRole('button', { name: /Zapisz kopię/ }).first().click();
+      await page.getByTestId('topbar-more-btn').click();
+      await page.getByTestId('menu-save-working-copy').click();
       const ok = page.getByText(/Zapisano kopię roboczą/);
       const refused = page.getByText(/Nie zapisano kopii/);
       await expect(ok.or(refused).first()).toBeVisible({ timeout: 20_000 });

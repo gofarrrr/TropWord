@@ -159,9 +159,11 @@ test('R-UX2 #3: Własny projekt (draft) mode does not create tracked changes whe
     }>(hub, 'inspect_document', { docId });
     expect(snapReview.trackedChanges.some((c) => c.newText.includes('REVMARK'))).toBe(true);
 
-    // Switch to Własny projekt (draft) mode
-    await page.getByRole('button', { name: 'Własny projekt' }).click();
-    await expect(page.getByRole('button', { name: 'Własny projekt' })).toHaveAttribute('aria-pressed', 'true');
+    // Switch to Własny projekt (draft) mode via the compact Work Mode pill popover
+    await page.getByTestId('work-mode-pill').click();
+    await page.getByRole('menuitemradio', { name: /Własny projekt/ }).click();
+    await expect(page.getByTestId('work-mode-pill')).toContainText('Własny projekt');
+    await expect(page.getByTestId('toggle-formatting-btn')).toHaveAttribute('aria-pressed', 'true');
 
     // Type in draft mode: text must land directly in document WITHOUT creating a tracked change
     expect(await caretAtEnd(page, 'Termin płatności')).not.toBeNull();
@@ -316,7 +318,8 @@ test('R-UX2 #6: McpConnectModal suggests node <ścieżka-do-TropWord>/bin/lex-do
   const hub = await startHub(['umowa-lo']);
   try {
     await openAndWait(page, hub.launchUrl);
-    await page.getByRole('button', { name: 'Połączenie z asystentem' }).click();
+    await page.getByTestId('topbar-more-btn').click();
+    await page.getByTestId('menu-mcp-connect').click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
 

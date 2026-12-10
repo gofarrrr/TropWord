@@ -10,8 +10,13 @@ const SHORTCUT_ROWS = [
   { keyLabel: 'K', description: 'Przejdź do poprzedniej zmiany' },
   { keyLabel: 'A', description: 'Przyjmij zaznaczoną zmianę' },
   { keyLabel: 'R', description: 'Odrzuć zaznaczoną zmianę' },
+  { keyLabel: '/', description: 'Otwórz wyszukiwanie i filtry w panelu zmian' },
+  { keyLabel: '⌘K / Ctrl+K', description: 'Otwórz paletę poleceń' },
+  { keyLabel: '⌘⌥R / Ctrl+Alt+R', description: 'Pokaż lub ukryj pasek formatowania' },
+  { keyLabel: '⌘\\ / Ctrl+\\', description: 'Pokaż lub ukryj konspekt dokumentu' },
+  { keyLabel: '⌘S / Ctrl+S', description: 'Zapisz kopię roboczą' },
   { keyLabel: '?', description: 'Pokaż lub zamknij tę listę skrótów' },
-  { keyLabel: 'Esc', description: 'Zamknij otwarte okno' },
+  { keyLabel: 'Esc', description: 'Zamknij otwarte okno lub menu' },
 ] as const;
 
 export function ShortcutsHelpModal({ onClose }: ShortcutsHelpModalProps) {

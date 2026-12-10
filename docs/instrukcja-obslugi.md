@@ -4,7 +4,7 @@ Przewodnik po programie dla prawnika: jak uruchomić **TropWord** (dawna nazwa r
 
 > **Dokument żywy.** Opisuje funkcje programu w obecnym stanie. Każda zmiana w kodzie wpływająca na sposób obsługi (przycisk, zakładka, skrót, eksport, komunikat) wymaga aktualizacji tej instrukcji w tej samej gałęzi (zasada zapisana w `AGENTS.md`).
 >
-> Ostatnia aktualizacja: 2026-12-10 (poprawki po przekliku QA: przypięty w stopce przycisk „Zapisz mimo to” i automatyczne przewijanie ostrzeżeń/wyników w oknie eksportu, automatyczne zwijanie prawego panelu przy otwieraniu kolumny komentarzy na węższych ekranach, czytelne polskie komunikaty błędu silnika porównania, etykiety pustych znaczników w panelu „Różnice w porównaniu”, brak podwójnego banera w podglądzie `.redline.docx`, natywne wątki komentarzy bez `[reply:]` w umowie demo oraz uproszczone polskie etykiety okna połączenia MCP).
+> Ostatnia aktualizacja: 2026-12-10 (Agent-First UX redesign: smukły jednowierszowy górny pasek `48 px` ze scalonym wskaźnikiem zapisu, pigułką trybu pracy `Recenzja ▾` / `Własny projekt ▾`, przełącznikami `Konspekt` (`⌘\`) i `Aa Formatuj` (`⌘⌥R`) oraz menu `⋯`; domyślnie zwinięty konspekt i pasek formatowania; pływająca pigułka kanwy `💬 / 👁 / 100%` z automatycznym dopasowaniem zoomu na węższych ekranach; 2-wierszowy nagłówek prawego panelu ze zwijaną szufladą filtrów `/`, menu `⋯` i dolną stopką hurtowej akceptacji z podsumowaniem gotowych zmian; paleta poleceń `⌘K` oraz bezprzesunięciowy pływający toast potwierdzeń).
 
 Jeśli szukasz procedury krok po kroku („co zrobić, gdy klient przyśle dokument czysty, z poprawkami albo zmieniony po cichu”), zobacz osobną ściągę: **[Procedura pracy z dokumentem od klienta](procedura-pracy.md)**. Ta instrukcja służy jako przewodnik „co gdzie jest i jak działa”.
 
@@ -81,41 +81,42 @@ Bez przełącznika `--demo` program nigdy nie dopisuje żadnych plików przykła
 
 ## 2. Mapa ekranu
 
-Okno TropWord dzieli się na cztery stałe obszary: górny pasek narzędzi, obszar dokumentu (z paskiem statusu, paskiem formatowania i konspektem) oraz zwijany prawy panel recenzji i audytu.
+Okno TropWord stawia w centrum kartkę A4 dokumentu i prawy panel recenzji: nad umową znajduje się jeden smukły górny pasek (`48 px`), a lewy **Konspekt** oraz **pasek formatowania** startują domyślnie zwinięte i wysuwają się jednym kliknięciem lub skrótem klawiaturowym, gdy przechodzisz do ręcznej edycji.
 
-![Ekran główny TropWord z otwartą umową, konspektem i panelem zmian](instrukcja/01-ekran-glowny.png)
+![Ekran główny TropWord z otwartą umową, pigułką kanwy i prawym panelem zmian](instrukcja/01-ekran-glowny.png)
 
-### Górny pasek
+### Górny pasek (`48 px`)
 
 | Element | Do czego służy |
 |---|---|
-| **Nazwa pliku** (np. `Umowa_wspolpracy_IT_2026.docx`) | Otwiera okno **„Dokumenty w katalogu roboczym”**: pozwala przełączyć oryginalny dokument `.docx` z katalogu spraw, otworzyć w podglądzie tylko do odczytu zapisane porównania (sekcja **„Porównania (.redline.docx) — podgląd tylko do odczytu”**), wgrać nowy plik (**„Wgraj własny plik .docx”**) albo przywrócić oryginał (**„Przywróć oryginał”**, co od razu odświeża widok dokumentu do stanu wyjściowego). |
-| **Połączenie lokalne · aktywne / łączenie…** | Pokazuje stan połączenia na żywo z lokalnym Hubem (zielona kropka oznacza aktywną synchronizację). |
-| **Recenzja umowy / Własny projekt** | Przełącznik trybu pracy dokumentu (zarówno dla pisania w oknie, jak i operacji Hub/MCP): w trybie **Recenzja umowy** Twoje pisanie w oknie oraz propozycje Asystenta zapisują się jako zmiany śledzone (Track Changes), a typografia całego dokumentu bez śledzenia zmian jest zablokowana; w trybie **Własny projekt** pisanie w oknie oraz poprawki i typografia Asystenta wprowadzają tekst bezpośrednio, bez śledzenia zmian. Tryb może zmienić wyłącznie prawnik w oknie. |
-| **Połączenie z asystentem** | Otwiera okno diagnostyki MCP: podgląd ostatnich zdarzeń z historii dokumentu, testowe wywołania narzędzi oraz zakładkę z przykładami konfiguracji (`node <ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs`) dla Claude Desktop, Codex i T3 Code. |
-| **Porównaj wersje** | Otwiera narzędzie porównywania dwóch plików `.docx` z katalogu sprawy (tworzy plik `.redline.docx`). |
-| **Zapisz kopię** | Natychmiast zapisuje bieżący stan do kopii roboczej `X.asystent.docx` oraz metadanych sesji `X.asystent.session.json`. |
-| **Eksportuj dla klienta** | Otwiera okno generowania pliku dla drugiej strony (`.klient.docx`), wersji czystej (`.final.docx`) oraz pliku PDF (`.final.pdf`). |
-| **Ikona zwijania panelu** (prawy górny róg) | Zwija lub rozwija prawy panel boczny („Zwiń panel boczny” / „Rozwiń panel boczny”). |
+| **Nazwa pliku** (np. `Umowa_wspolpracy_IT_2026.docx ▾`) | Otwiera okno **„Dokumenty w katalogu roboczym”**: pozwala przełączyć oryginalny dokument `.docx` z katalogu spraw, otworzyć w podglądzie tylko do odczytu zapisane porównania (sekcja **„Porównania (.redline.docx) — podgląd tylko do odczytu”**), wgrać nowy plik (**„Wgraj własny plik .docx”**) albo przywrócić oryginał (**„Przywróć oryginał”**, co od razu odświeża widok dokumentu do stanu wyjściowego). |
+| **Wskaźnik zapisu (`● Zapisano`)** | Scalony status połączenia lokalnego i synchronizacji z Hubem: spokojna zielona kropka oznacza aktywne połączenie i zapisane poprawki (**„Poprawki zapisane w Hubie”** w podpowiedzi); w trakcie edycji lub wczytywania zmian Asystenta rozwija się w miejscu do **„Niezapisane poprawki”**, **„Zapisywanie poprawek w Hubie…”** lub **„Wczytywanie zmian Asystenta…”**. |
+| **Pigułka trybu pracy (`Recenzja ▾` / `Własny projekt ▾`)** | Otwiera menu przełącznika trybu pracy dokumentu (zarówno dla pisania w oknie, jak i operacji Hub/MCP): w trybie **Recenzja umowy** Twoje pisanie w oknie oraz propozycje Asystenta zapisują się jako zmiany śledzone (Track Changes), a typografia całego dokumentu bez śledzenia zmian jest zablokowana; w trybie **Własny projekt** (wyróżnionym bursztynowym kolorem pigułki) pisanie w oknie oraz poprawki i typografia Asystenta wprowadzają tekst bezpośrednio, a pasek formatowania otwiera się automatycznie. Tryb może zmienić wyłącznie prawnik w oknie. |
+| **Konspekt (`≡`)** | Wysuwa lub chowa lewą kolumnę **Konspekt** z listą nagłówków umowy (domyślnie zwinięta; skrót `⌘\` / `Ctrl+\`). |
+| **Aa Formatuj** | Wysuwa lub chowa pełny pasek formatowania dokumentu nad kartką (domyślnie zwinięty w trybie recenzji, otwierany automatycznie w trybie *Własny projekt*; skrót `⌘⌥R` / `Ctrl+Alt+R`). |
+| **Porównaj** | Otwiera okno porównywania dwóch plików `.docx` z katalogu sprawy (tworzy plik `.redline.docx`). |
+| **Eksportuj** | Główny przycisk akcji: otwiera okno **„Eksportuj dla klienta”** do generowania pliku dla drugiej strony (`.klient.docx`), wersji czystej (`.final.docx`) oraz pliku PDF (`.final.pdf`). |
+| **Menu `⋯` (Więcej akcji)** | Grupuje rzadsze i konfiguracyjne polecenia: **Zapisz kopię (`⌘S`)**, **Połączenie z asystentem** (z kropką stanu połączenia MCP — diagnostyka, historia wywołań i konfiguracja dla Claude Desktop, Codex i T3 Code), przełącznik **Tryb pracy**, **Polecenia (`⌘K`)** oraz **Skróty klawiaturowe (`?`)**. |
+| **Ikona zwijania panelu (`◫`)** | Zwija lub rozwija prawy panel boczny („Zwiń panel boczny” / „Rozwiń panel boczny”). |
 
-### Pasek statusu i pasek formatowania
+### Pigułka na kanwie i pasek formatowania na żądanie
 
-Bezpośrednio nad dokumentem znajdują się dwa cienkie paski:
-
-1. **Pasek statusu zapisu i wskazówki edycji:**
-   - Po lewej pokazuje bieżący stan synchronizacji z Hubem: **„Poprawki zapisane w Hubie”** (zielona kropka), **„Niezapisane poprawki”**, **„Zapisywanie poprawek w Hubie…”** lub **„Wczytywanie zmian Asystenta…”** (żółta kropka).
-   - Obok wyświetla wskazówkę: *„Edycja: treść główna i tabele; nagłówki, stopki i przypisy tylko do odczytu. Zamiast punktorów użyj listy numerowanej.”* Można ją zamknąć przyciskiem `×` po prawej; pojawi się ponownie na czerwono, jeśli spróbujesz edytować obszar tylko do odczytu.
-2. **Pasek formatowania dokumentu:**
-   - **Historia:** Cofnij (`Ctrl+Z`), Wykonaj ponownie (`Ctrl+Y`).
-   - **Styl i formatowanie tekstu:** wybór stylu akapitu (np. `Normal`, `heading 1`, `heading 2`, `heading 3` — jeśli plik od klienta nie ma zdefiniowanych stylów nagłówków, TropWord automatycznie udostępnia w oknie brakujące poziomy 1–3, a po zapisaniu edycji z okna te definicje zostają w `X.asystent.docx` i wyeksportowanych plikach; gdy szablon ma już własne polskie lub zlokalizowane style nagłówków, np. `Nagwek1`, program używa ich bez duplikowania), Pogrubienie (`Ctrl+B`), Kursywa (`Ctrl+I`), Podkreślenie (`Ctrl+U`), Malarz formatów (`Ctrl+Shift+C`), Wstaw symbol (`Ω`).
-   - **Czcionka i akapit:** krój, rozmiar i kolor czcionki, wyrównanie, kierunek tekstu, **Lista numerowana**, Zmniejsz / Zwiększ wcięcie. *(Przycisk listy punktowanej jest celowo ukryty — zamiast punktorów używaj listy numerowanej.)*
-   - **Podgląd zmian i nawigacja na stronie:** rozwijana lista **„Wszystkie komentarze”** (pozwala przełączać widoczność znaczników na kartce: *Wszystkie komentarze*, *Ukryj komentarze* lub filtrować według autora; nie usuwa zmian z pliku) oraz strzałki **Poprzednia zmiana** (`<`) i **Następna zmiana** (`>`).
-   - **Po prawej:** przycisk **Komentarze** z liczbą komentarzy (wysuwa kolumnę komentarzy przy tekście), **Linijka** oraz **Powiększenie** (domyślnie `100%`).
+- **Pływająca pigułka kanwy (prawy dolny róg dokumentu, widoczna gdy pasek formatowania jest zwinięty):** daje szybki dostęp jednym kliknięciem do trzech narzędzi czytania bez zaśmiecania górnej części ekranu:
+  - **`💬 N`** — wysuwa lub zamyka kolumnę komentarzy przy tekście,
+  - **`👁`** — przełącza widok znaczników na kartce (*Wszystkie znaczniki* ↔ *Bez znaczników (podgląd)*, bez usuwania zmian z pliku),
+  - **`100%`** — wybór powiększenia (`85%`, `100%`, `115%`, `125%`); na węższych ekranach (np. `1024×768`) TropWord automatycznie dopasowuje skalę strony, aby cała szerokość A4 mieściła się obok prawego panelu.
+- **Pasek formatowania (`Aa Formatuj` lub `⌘⌥R`):** po rozwinięciu pojawia się bezpośrednio nad kartką (wtedy pigułka kanwy chowa się, aby nie dublować komentarzy i zoomu) i udostępnia:
+  - **Wskazówkę edycji:** informuje o użyciu listy numerowanej zamiast punktorów oraz o tym, że nagłówki, stopki i przypisy są tylko do odczytu (próba dwukliku w nagłówku, stopce lub przypisie zawsze pokazuje też osobny czerwony pasek ostrzegawczy z przyciskiem zamknięcia `×`).
+  - **Historia:** Cofnij (`Ctrl+Z`), Wykonaj ponownie (`Ctrl+Y`).
+  - **Styl i formatowanie tekstu:** wybór stylu akapitu (np. `Normal`, `heading 1`, `heading 2`, `heading 3` — jeśli plik od klienta nie ma zdefiniowanych stylów nagłówków, TropWord automatycznie udostępnia w oknie brakujące poziomy 1–3, a po zapisaniu edycji z okna te definicje zostają w `X.asystent.docx` i wyeksportowanych plikach; gdy szablon ma już własne polskie lub zlokalizowane style nagłówków, np. `Nagwek1`, program używa ich bez duplikowania), Pogrubienie (`Ctrl+B`), Kursywa (`Ctrl+I`), Podkreślenie (`Ctrl+U`), Malarz formatów (`Ctrl+Shift+C`), Wstaw symbol (`Ω`).
+  - **Czcionka i akapit:** krój, rozmiar i kolor czcionki, wyrównanie, kierunek tekstu, **Lista numerowana**, Zmniejsz / Zwiększ wcięcie. *(Przycisk listy punktowanej oraz przyciski akceptacji/odrzucania wewnątrz edytora są celowo ukryte.)*
+  - **Po prawej na pasku:** rozwijana lista **„Wszystkie komentarze”**, przycisk **Komentarze** z licznikiem, **Linijka** oraz **Powiększenie**.
+- **Potwierdzenia akcji (pływający toast):** spokojne potwierdzenia (np. przyjęcie/odrzucenie zmiany, zapis kopii) pojawiają się jako krótki pływający komunikat u dołu obszaru dokumentu bez przesuwania tekstu kartki. Ostrzeżenia bezpieczeństwa (zmiana zewnętrzna, konflikt, alias autora, błędy) zawsze pozostają pełnoszerokościowymi banerami u góry okna.
 
 ### Konspekt i komentarze przy dokumencie
 
-- **Konspekt** (lewa kolumna widoku dokumentu) wypisuje nagłówki i paragrafy umowy. Kliknięcie pozycji przewija dokument w odpowiednie miejsce. Lista **„Pokaż nagłówki”** pozwala zawęzić widok do *Poziomy 1–2*, *Poziomy 1–3* lub *Wszystkie poziomy*.
-- Po kliknięciu przycisku **Komentarze** na pasku formatowania przy prawej krawędzi kartki otwiera się kolumna komentarzy z wątkami, autorami i treścią uwag. Na ekranach, gdzie otwarty prawy panel boczny powodowałby nachodzenie kolumny komentarzy na tekst umowy, TropWord automatycznie zwija prawy panel na czas przeglądania komentarzy i przywraca go po ich zamknięciu.
+- **Konspekt** (otwierany ikoną `≡` na górnym pasku lub skrótem `⌘\` / `Ctrl+\`) wypisuje nagłówki i paragrafy umowy po lewej stronie kartki. Kliknięcie pozycji przewija dokument w odpowiednie miejsce. Lista **„Pokaż nagłówki”** pozwala zawęzić widok do *Poziomy 1–2*, *Poziomy 1–3* lub *Wszystkie poziomy*.
+- Po kliknięciu przycisku **`💬 N`** (na pigułce kanwy lub na otwartym pasku formatowania) przy prawej krawędzi kartki otwiera się kolumna komentarzy z wątkami, autorami i treścią uwag. Na ekranach, gdzie otwarty prawy panel boczny powodowałby nachodzenie kolumny komentarzy na tekst umowy, TropWord automatycznie zwija prawy panel na czas przeglądania komentarzy i przywraca go po ich zamknięciu.
 
 ![Kolumna komentarzy przy prawej krawędzi kartki bez zasłaniania tekstu umowy](instrukcja/02-komentarze.png)
 
@@ -125,26 +126,26 @@ Komentarze są widoczne także na dole zakładki **Zmiany** w prawym panelu (sek
 - oznaczyć własny komentarz jako **„Oznacz jako wewnętrzny”** (albo zdjąć to oznaczenie) — komentarz wewnętrzny nie trafi do pliku dla drugiej strony,
 - usunąć cały wątek Asystenta przyciskiem **Usuń wątek** (program najpierw podaje liczbę usuwanych komentarzy i prosi o potwierdzenie).
 
-### Prawy panel boczny: Zmiany i Audyt prawniczy
+### Prawy panel boczny: Zmiany i Audyt
 
-W nagłówku prawego panelu znajdują się dwie zakładki — **Zmiany** oraz **Audyt prawniczy** — a obok nich ikona klawiatury **`?`** otwierająca ściągę skrótów.
-
-W zakładce **Zmiany** masz do dyspozycji zestaw filtrów i narzędzi szybkiej recenzji:
+Kompaktowy 2-wierszowy nagłówek prawego panelu zostawia więcej miejsca na karty propozycji:
+- **Wiersz 1:** zakładki **Zmiany (N)** oraz **Audyt (N)**, a po prawej przycisk wyszukiwania i filtrów **`🔍`** (skrót `/`; pokazuje niebieską kropkę, gdy filtr jest aktywny również po zwinięciu szuflady) oraz menu panelu **`⋯`** (opcja **Po decyzji przejdź do następnej**, **Skróty klawiaturowe `?`** oraz **Wyczyść filtry**). Na zakładce **Audyt** zamiast `🔍` widoczny jest przycisk **`↻ Odśwież`**.
+- **Wiersz 2 (zakładka Zmiany):** jednowierszowy przełącznik zakresu (**Asystent**, **Uwaga** — tj. *Do sprawdzenia*, **Wszystkie**) oraz nawigator **`< X / N >`**.
+- **Dolna stopka (warunkowa):** przypięty u dołu panelu przycisk **„Przyjmij zmiany Asystenta (N)”** (gdy część zmian Asystenta wymaga ręcznej decyzji, tuż pod przyciskiem pojawia się podsumowanie *„X z Y gotowych · Z wymaga ręcznej decyzji”*).
 
 | Element | Działanie |
 |---|---|
 | **Zakres: Asystent** | Pokazuje wyłącznie otwarte propozycje zmian wprowadzone przez Asystenta. |
-| **Zakres: Do sprawdzenia** | Zbiera w jednym miejscu wszystkie pozycje wymagające uwagi prawnika: otwarte zmiany Asystenta, zmiany z otwartą flagą weryfikacji cytowań, otwarte komentarze Asystenta / do sprawdzenia oraz nierozstrzygnięte uwagi audytu prawniczego (poniżej listy zmian). |
+| **Zakres: Uwaga (Do sprawdzenia)** | Zbiera w jednym miejscu wszystkie pozycje wymagające uwagi prawnika: otwarte zmiany Asystenta, zmiany z otwartą flagą weryfikacji cytowań, otwarte komentarze Asystenta / do sprawdzenia oraz nierozstrzygnięte uwagi audytu prawniczego (poniżej listy zmian). |
 | **Zakres: Wszystkie** | Pokazuje wszystkie otwarte zmiany śledzone wszystkich autorów (w tym drugiej strony i własne). |
-| **Szukaj w zmianach i komentarzach…** | Filtruje karty zmian i komentarzy po fragmencie tekstu, uzasadnieniu, podstawie prawnej, lokalizacji lub autorze. Ikona `×` czyści frazę. |
-| **Wszyscy autorzy** | Filtruje zmiany i komentarze do wybranego autora. Jeśli jesteś w zakresie *Asystent* i wybierzesz innego autora, zakres automatycznie przełączy się na *Wszystkie*. |
-| **Przyjmij zmiany Asystenta (N)** | Hurtowo przyjmuje zmiany Asystenta bez otwartej flagi „do sprawdzenia”. |
-| **Po decyzji przejdź do następnej** | Auto-przeskok (domyślnie włączony, zapamiętywany w przeglądarce): po przyjęciu lub odrzuceniu zmiany od razu zaznacza i przewija widok do kolejnej otwartej zmiany w kolejności dokumentu. |
+| **Szuflada filtrów (`🔍` lub `/`)** | Rozwija pole **„Szukaj w zmianach i komentarzach…”** oraz listę **„Wszyscy autorzy”**. Szufladę można zwinąć przyciskiem `🔍` lub klawiszem `Esc` bez kasowania aktywnego filtra (wtedy ikona `🔍` pozostaje podświetlona z niebieską kropką). |
+| **Przyjmij zmiany Asystenta (N)** | Przypięty w dolnej stopce panelu; hurtowo przyjmuje zmiany Asystenta bez otwartej flagi „do sprawdzenia”. |
+| **Po decyzji przejdź do następnej** | W menu `⋯` prawego panelu (domyślnie włączone, zapamiętywane w przeglądarce): po przyjęciu lub odrzuceniu zmiany od razu zaznacza i przewija widok do kolejnej otwartej zmiany w kolejności dokumentu. |
 | **Nawigator `< X / N >`** | Pokazuje numer aktywnej zmiany na przefiltrowanej liście i pozwala przejść do poprzedniej lub następnej. |
 
-### Skróty klawiaturowe recenzji
+### Skróty klawiaturowe i paleta poleceń (`⌘K`)
 
-Skróty działają, gdy prawy panel jest otwarty na zakładce **Zmiany**, a kursor znajduje się **poza** treścią dokumentu i polami tekstowymi (nie przeszkadzają w pisaniu ani w polskich znakach z `Alt`). Przewijanie dokumentu klawiszami `J`/`K` nie przenosi fokusu do treści dokumentu (również zaraz po otwarciu strony), więc kolejne skróty recenzji nigdy nie wpisują znaków w umowę. Aby uruchomić skróty po pisaniu w dokumencie, kliknij element w prawym panelu (np. nagłówek zakładki **Zmiany** lub kartę zmiany).
+Skróty recenzji (`J`/`K`/`A`/`R`/`/`/`?`) działają, gdy kursor znajduje się **poza** treścią dokumentu i polami tekstowymi (nie przeszkadzają w pisaniu ani w polskich znakach z `Alt`). Przewijanie dokumentu klawiszami `J`/`K` nie przenosi fokusu do treści dokumentu, więc kolejne skróty nigdy nie wpisują znaków w umowę. Skróty globalne (`⌘K`, `⌘⌥R`, `⌘\`, `⌘S`) działają z dowolnego miejsca okna.
 
 | Klawisz | Działanie |
 |---|---|
@@ -152,10 +153,15 @@ Skróty działają, gdy prawy panel jest otwarty na zakładce **Zmiany**, a kurs
 | `K` | Przejdź do poprzedniej zmiany |
 | `A` | Przyjmij zaznaczoną zmianę |
 | `R` | Odrzuć zaznaczoną zmianę |
+| `/` | Otwórz szufladę wyszukiwania i filtrów w prawym panelu |
+| `⌘K` / `Ctrl+K` | Otwórz **Paletę poleceń** (szybkie wyszukiwanie wszystkich akcji programu) |
+| `⌘⌥R` / `Ctrl+Alt+R` | Pokaż lub ukryj pasek formatowania (`Aa Formatuj`) |
+| `⌘\` / `Ctrl+\` | Pokaż lub ukryj lewy konspekt (`≡`) |
+| `⌘S` / `Ctrl+S` | Zapisz kopię roboczą (`X.asystent.docx`) |
 | `?` | Pokaż lub zamknij okno ze ściągą skrótów |
-| `Esc` | Zamknij otwarte okno dialogowe |
+| `Esc` | Zamknij otwarte okno dialogowe, menu lub szufladę filtrów |
 
-![Okno „Skróty klawiaturowe recenzji” otwierane klawiszem ? lub ikoną w nagłówku panelu](instrukcja/03-skroty-klawiaturowe.png)
+![Okno „Skróty klawiaturowe recenzji” otwierane klawiszem ? lub z menu ⋯](instrukcja/03-skroty-klawiaturowe.png)
 
 ---
 
@@ -189,9 +195,9 @@ Przycisk **„Porównaj wersje”** na górnym pasku służy do wykrycia wszystk
 
 ![Okno „Porównaj wersje” z wyborem sposobu obsługi otwartych zmian](instrukcja/05-porownaj-wersje.png)
 
-### Zapisz kopię
+### Zapisz kopię (`⌘S`)
 
-Edycje wprowadzane w oknie dokumentu są na bieżąco synchronizowane z Hubem (po krótkiej przerwie w pisaniu pasek statusu wraca na **„Poprawki zapisane w Hubie”**). Przycisk **„Zapisz kopię”** na górnym pasku wymusza natychmiastowy zapis na dysk plików `X.asystent.docx` oraz `X.asystent.session.json` (z potwierdzeniem `Zapisano kopię roboczą: …`). Plik oryginalny `X.docx` nigdy nie jest nadpisywany.
+Edycje wprowadzane w oknie dokumentu są na bieżąco synchronizowane z Hubem (po krótkiej przerwie w pisaniu wskaźnik na górnym pasku wraca na **`● Zapisano`**). Skrót **`⌘S` / `Ctrl+S`** albo polecenie **„Zapisz kopię”** w menu **`⋯`** na górnym pasku (lub w palecie `⌘K`) wymusza natychmiastowy zapis na dysk plików `X.asystent.docx` oraz `X.asystent.session.json` (z potwierdzeniem w pływającym komunikacie `Zapisano kopię roboczą: …`). Plik oryginalny `X.docx` nigdy nie jest nadpisywany.
 
 ### Eksportuj dla klienta (`.klient.docx`, `.final.docx` i PDF)
 
@@ -294,7 +300,7 @@ Wszystkie pliki robocze i wynikowe powstają w katalogu sprawy obok oryginalnego
 
 TropWord nie ma wbudowanego czatu AI. Zamiast tego udostępnia lokalny serwer **MCP (`stdio`)**, do którego podłączają się Twoje programy AI — **Claude Desktop**, **Codex** lub **T3 Code** (także kilka wątków jednocześnie, bez konfliktu portów). Wszystkie propozycje asystenta trafiają przez lokalny Hub do otwartego okna dokumentu i wymagają Twojej decyzji.
 
-W oknie **„Połączenie z asystentem”** (górny pasek) możesz w dowolnej chwili sprawdzić **„Ostatnie zdarzenia w historii dokumentu”** (które narzędzie było wywołane i czy zostało zastosowane, czy odrzucone).
+W oknie **„Połączenie z asystentem”** (menu **`⋯`** na górnym pasku lub paleta **`⌘K`**) możesz w dowolnej chwili sprawdzić **„Ostatnie zdarzenia w historii dokumentu”** (które narzędzie było wywołane i czy zostało zastosowane, czy odrzucone).
 
 ### 8 narzędzi MCP dostępnych dla asystenta
 

@@ -282,16 +282,16 @@ test('search, author filter, and Do sprawdzenia filter work across changes, comm
   assert.deepEqual(attentionAudit.map((f) => f.id), ['f1', 'f2', 'f3']);
 });
 
-test('InspectorPanel renders auto-advance option, search, author filter, and Do sprawdzenia audit summary', () => {
+test('InspectorPanel renders compact 2-row header, filter drawer when active, and Do sprawdzenia audit summary', () => {
   const noop = () => undefined;
-  const html = renderToStaticMarkup(createElement(InspectorPanel, {
+  const baseProps = {
     trackedChanges: [makeChange('1')],
     comments: [makeComment('cm1', { author: 'Asystent', body: 'Sprawdź klauzulę poufności.' })],
     audit: {
       docId: 'doc_1',
       docRevision: 1,
       generatedAt: '2026-12-08T10:00:00Z',
-      checksRun: ['citations'],
+      checksRun: ['citations'] as Array<'citations'>,
       crossRefSummary: {
         totalReferencesFound: 0,
         checkedReferences: 0,
@@ -303,10 +303,10 @@ test('InspectorPanel renders auto-advance option, search, author filter, and Do 
       summary: { total: 1, definitions: 0, crossRefs: 0, citations: 1, openVerificationFlags: 1 },
       findings: [makeFinding('f1')],
     },
-    activeTab: 'changes',
+    activeTab: 'changes' as const,
     activeChangeId: '1',
     isAuditing: false,
-    reviewScope: 'needs_attention',
+    reviewScope: 'needs_attention' as const,
     onChangeTab: noop,
     onJumpToAnchor: noop,
     onAcceptChange: noop,
@@ -315,12 +315,19 @@ test('InspectorPanel renders auto-advance option, search, author filter, and Do 
     onRunAudit: noop,
     onResolveComment: noop,
     onOpenShortcutsHelp: noop,
-  }));
+  };
 
-  assert.ok(html.includes('Po decyzji przejdź do następnej'));
-  assert.ok(html.includes('data-testid="review-search-input"'));
-  assert.ok(html.includes('data-testid="review-author-filter"'));
-  assert.ok(html.includes('Do sprawdzenia (3)'));
+  // Default calm render: filter drawer collapsed behind 🔍 toggle, panel menu behind ⋯, Do sprawdzenia count preserved
+  const html = renderToStaticMarkup(createElement(InspectorPanel, baseProps));
+  assert.ok(html.includes('data-testid="inspector-filter-toggle"'));
+  assert.ok(html.includes('data-testid="inspector-more-btn"'));
+  assert.ok(html.includes('aria-label="Do sprawdzenia (3)"'));
   assert.ok(html.includes('data-testid="attention-audit-section"'));
   assert.ok(html.includes('Cytowanie prawne: art. 488 § 1 k.c.'));
+
+  // When a search or author filter is active, the filter drawer renders search input and author selector automatically
+  const filteredHtml = renderToStaticMarkup(createElement(InspectorPanel, { ...baseProps, reviewSearch: 'termin' }));
+  assert.ok(filteredHtml.includes('data-testid="review-search-input"'));
+  assert.ok(filteredHtml.includes('data-testid="review-author-filter"'));
+  assert.ok(filteredHtml.includes('data-testid="inspector-filter-active-dot"'));
 });

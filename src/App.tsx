@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, Download, Eye, X } from 'lucide-react';
 import type {
   CompareWorkspaceResult,
@@ -49,7 +49,7 @@ export const LEAVE_REFUSED_MESSAGE = 'Nie opuszczono dokumentu: poprawek z okna 
 
 const FolioDocumentView = lazy(() => import('./components/FolioDocumentView').then((m) => ({ default: m.FolioDocumentView })));
 const RedlinePreviewView = lazy(() => import('./components/RedlinePreviewView').then((m) => ({ default: m.RedlinePreviewView })));
-import { TopBar } from './components/TopBar';
+import { TopBar, type FolioSyncBannerState } from './components/TopBar';
 import { DocumentSheet } from './components/DocumentSheet';
 import { InspectorPanel } from './components/InspectorPanel';
 import { RedlinePreviewPanel } from './components/RedlinePreviewPanel';
@@ -58,6 +58,8 @@ import { McpConnectModal } from './components/McpConnectModal';
 import { DocumentPickerModal } from './components/DocumentPickerModal';
 import { CompareVersionsModal, type DiskCompareContext, type OpenChangesChoice } from './components/CompareVersionsModal';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
+import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
+import { isEditableTarget } from './components/review-flow';
 import { useReviewFlow } from './components/useReviewFlow';
 
 interface NoticeBanner {
@@ -98,6 +100,11 @@ export default function App() {
 
   const [isAcceptingAllAi, setIsAcceptingAllAi] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [formattingOpen, setFormattingOpen] = useState(false);
+  const [folioSync, setFolioSync] = useState<FolioSyncBannerState | null>(null);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [filterFocusNonce, setFilterFocusNonce] = useState(0);
   const autoCollapsedSidebarForCommentsRef = useRef(false);
   const sidebarOpenRef = useRef(sidebarOpen);
   sidebarOpenRef.current = sidebarOpen;
@@ -148,7 +155,7 @@ export default function App() {
     setNotice({ id, kind, message });
     window.setTimeout(() => {
       setNotice((prev) => (prev?.id === id ? null : prev));
-    }, 4500);
+    }, kind === 'error' ? 7000 : 3500);
   }, []);
 
   const refreshWorkspaceList = useCallback(async () => {
@@ -253,7 +260,8 @@ export default function App() {
     if (ui === 'sheet') hubClient.watchDocument(watchedDocId);
   }, [ui, watchedDocId]);
 
-  // Close open modals on Escape
+  // Close open modals on Escape + global Agent-First shortcuts (⌘K, ⌘⌥R, ⌘\, ⌘S, /)
+  const saveWorkingCopyRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -261,6 +269,7 @@ export default function App() {
         setShowMcpModal(false);
         setShowDocPicker(false);
         setShowCompareModal(false);
+        setShowCommandPalette(false);
         if (diskCompareRef.current) {
           compareSeq.current += 1;
           setDiskCompare(null);
@@ -271,11 +280,69 @@ export default function App() {
           setCompareError(null);
           setIsComparing(false);
         }
+        return;
+      }
+
+      const mod = e.metaKey || e.ctrlKey;
+      const lower = e.key.toLowerCase();
+
+      // ⌘K / Ctrl+K: Command Palette
+      if (mod && !e.altKey && lower === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((open) => !open);
+        return;
+      }
+
+      // ⌘S / Ctrl+S: Save working copy (prevent browser save dialog)
+      if (mod && !e.altKey && !e.shiftKey && lower === 's') {
+        e.preventDefault();
+        if (!redlinePreview && !isSaving) {
+          saveWorkingCopyRef.current();
+        }
+        return;
+      }
+
+      // ⌘\ / Ctrl+\: Toggle Document Outline (Konspekt)
+      if (mod && !e.altKey && (e.key === '\\' || e.code === 'Backslash')) {
+        if (!redlinePreview && ui === 'folio') {
+          e.preventDefault();
+          setOutlineOpen((open) => !open);
+        }
+        return;
+      }
+
+      // ⌘⌥R / Ctrl+Alt+R: Toggle Formatting Toolbar (on macOS Option+R produces '®', so match e.code === 'KeyR' too)
+      if (mod && e.altKey && (lower === 'r' || e.code === 'KeyR')) {
+        if (!redlinePreview && ui === 'folio') {
+          e.preventDefault();
+          setFormattingOpen((open) => !open);
+        }
+        return;
+      }
+
+      // `/`: Open & focus Inspector search/filter drawer (when outside text inputs and modals)
+      if (
+        !mod &&
+        !e.altKey &&
+        !e.isComposing &&
+        e.key === '/' &&
+        !redlinePreview &&
+        !showExportModal &&
+        !showCompareModal &&
+        !showMcpModal &&
+        !showDocPicker &&
+        !showCommandPalette &&
+        !isEditableTarget(e.target, document.activeElement)
+      ) {
+        e.preventDefault();
+        setSidebarOpen(true);
+        setInspectorTab('changes');
+        setFilterFocusNonce((n) => n + 1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [redlinePreview, isSaving, ui, showExportModal, showCompareModal, showMcpModal, showDocPicker, showCommandPalette]);
 
   /**
    * R3f item B / R3g: a committed document switch (another document, an upload, a reset). From the commit until the
@@ -355,6 +422,9 @@ export default function App() {
         return;
       }
       await hubClient.setWorkMode(model.docId, nextMode);
+      if (nextMode === 'draft') {
+        setFormattingOpen(true);
+      }
       notify(
         nextMode === 'review'
           ? 'Przełączono na tryb Recenzja umowy (Track Changes).'
@@ -437,6 +507,9 @@ export default function App() {
     } finally {
       setIsSaving(false);
     }
+  };
+  saveWorkingCopyRef.current = () => {
+    void handleSaveWorkingCopy();
   };
 
   const handleManualEdit = async (anchorId: string, newText: string) => {
@@ -646,7 +719,7 @@ export default function App() {
     setActiveChangeId,
     sidebarOpen,
     inspectorTab,
-    otherModalOpen: showExportModal || showCompareModal || showMcpModal || showDocPicker || redlinePreview !== null,
+    otherModalOpen: showExportModal || showCompareModal || showMcpModal || showDocPicker || showCommandPalette || redlinePreview !== null,
     isAcceptingAllAi,
     onJumpToAnchor: handleJumpToAnchor,
     onAcceptChange: handleAcceptChange,
@@ -975,7 +1048,14 @@ export default function App() {
 
   useEffect(() => {
     if (!externalChange) return;
-    setNotice((prev) => (prev?.kind === 'info' ? null : prev));
+    setNotice((prev) => {
+      if (!prev) return null;
+      if (prev.kind === 'info') return null;
+      if (prev.kind === 'error' && /zmienił się na dysku poza TropWord|usunięty z dysku/i.test(prev.message)) {
+        return null;
+      }
+      return prev;
+    });
   }, [externalChange]);
 
   const handleOpenRedlinePreview = async (relativePath: string) => {
@@ -1040,6 +1120,131 @@ export default function App() {
     }
   };
 
+  const isRedlinePreview = redlinePreview !== null;
+
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
+    const items: CommandPaletteItem[] = [
+      {
+        id: 'switch-doc',
+        label: 'Zmień lub wgraj dokument',
+        description: 'Otwórz inny plik .docx, podgląd .redline.docx albo przywróć oryginał',
+        keywords: 'plik otwórz dokument wgraj oryginał',
+        onSelect: () => {
+          void refreshWorkspaceList().then(() => setShowDocPicker(true));
+        },
+      },
+      {
+        id: 'toggle-formatting',
+        label: formattingOpen ? 'Ukryj pasek formatowania' : 'Pokaż pasek formatowania',
+        description: 'Narzędzia stylów, pogrubienia, list numerowanych i linijki',
+        shortcut: '⌘⌥R',
+        keywords: 'formatuj edycja pasek narzędzi styl pogrubienie',
+        disabled: isRedlinePreview || ui !== 'folio',
+        active: formattingOpen,
+        onSelect: () => setFormattingOpen((v) => !v),
+      },
+      {
+        id: 'toggle-outline',
+        label: outlineOpen ? 'Ukryj konspekt dokumentu' : 'Pokaż konspekt dokumentu',
+        description: 'Lewy pasek nawigacji po nagłówkach umowy',
+        shortcut: '⌘\\',
+        keywords: 'konspekt spis treści nagłówki outline',
+        disabled: isRedlinePreview || ui !== 'folio',
+        active: outlineOpen,
+        onSelect: () => setOutlineOpen((v) => !v),
+      },
+      {
+        id: 'save-working-copy',
+        label: 'Zapisz kopię roboczą',
+        description: 'Wymuś zapisanie bieżącego stanu do pliku .asystent.docx',
+        shortcut: '⌘S',
+        keywords: 'zapisz kopię roboczą save',
+        disabled: isRedlinePreview || isSaving,
+        onSelect: () => {
+          void handleSaveWorkingCopy();
+        },
+      },
+      {
+        id: 'compare-versions',
+        label: 'Porównaj wersje dokumentów',
+        description: 'Utwórz redline między dwiema wersjami umowy',
+        keywords: 'porównaj wersje redline diff',
+        onSelect: () => {
+          void handleOpenCompareModal();
+        },
+      },
+      {
+        id: 'run-audit',
+        label: 'Uruchom audyt prawniczy',
+        description: 'Deterministyczne sprawdzenie definicji, odesłań, cytowań i braków przed wysłaniem',
+        keywords: 'audyt prawniczy definicje odesłania cytowania przed wysłaniem',
+        disabled: isRedlinePreview,
+        onSelect: () => {
+          setSidebarOpen(true);
+          setInspectorTab('audit');
+          void handleRunAudit();
+        },
+      },
+      {
+        id: 'export-client',
+        label: 'Eksportuj dla klienta',
+        description: 'Wygeneruj .klient.docx, .final.docx lub .final.pdf',
+        keywords: 'eksportuj klient final pdf docx',
+        disabled: isRedlinePreview,
+        onSelect: () => setShowExportModal(true),
+      },
+      {
+        id: 'mcp-connect',
+        label: 'Połączenie z asystentem AI (MCP)',
+        description: 'Konfiguracja klienta MCP i dziennik sesji',
+        keywords: 'połączenie asystent mcp konfiguracja dziennik',
+        onSelect: () => setShowMcpModal(true),
+      },
+      {
+        id: 'mode-review',
+        label: 'Tryb pracy: Recenzja umowy',
+        description: 'Edycje zapisują się jako Track Changes',
+        keywords: 'tryb recenzja track changes',
+        disabled: isRedlinePreview,
+        active: model?.mode === 'review',
+        onSelect: () => {
+          void handleChangeMode('review');
+        },
+      },
+      {
+        id: 'mode-draft',
+        label: 'Tryb pracy: Własny projekt',
+        description: 'Edycja bezpośrednia bez znaczników zmian',
+        keywords: 'tryb własny projekt draft edycja',
+        disabled: isRedlinePreview,
+        active: model?.mode === 'draft',
+        onSelect: () => {
+          void handleChangeMode('draft');
+        },
+      },
+      {
+        id: 'toggle-sidebar',
+        label: sidebarOpen ? 'Zwiń panel zmian' : 'Rozwiń panel zmian',
+        description: 'Prawy panel propozycji zmian i audytu',
+        keywords: 'panel boczny zmiany inspektor',
+        onSelect: () => {
+          autoCollapsedSidebarForCommentsRef.current = false;
+          setSidebarOpen((v) => !v);
+        },
+      },
+      {
+        id: 'shortcuts-help',
+        label: 'Skróty klawiaturowe',
+        description: 'Lista skrótów nawigacji i decyzji (J, K, A, R, /, ⌘K)',
+        shortcut: '?',
+        keywords: 'skróty klawiaturowe pomoc',
+        onSelect: () => reviewFlow.openShortcutsHelp(),
+      },
+    ];
+    return items;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formattingOpen, outlineOpen, isRedlinePreview, ui, isSaving, model?.mode, sidebarOpen]);
+
   if (loading) {
     return (
       <div className="h-screen flex items-center justify-center bg-chrome text-ui text-muted">
@@ -1074,21 +1279,28 @@ export default function App() {
         fileName={redlinePreview ? redlinePreview.fileName : model.fileName}
         mode={model.mode}
         wsConnected={wsConnected}
+        folioSync={redlinePreview || ui !== 'folio' ? null : folioSync}
         isSaving={isSaving}
         isComparing={isComparing}
-        isRedlinePreview={redlinePreview !== null}
+        isRedlinePreview={isRedlinePreview}
+        outlineOpen={outlineOpen}
+        formattingOpen={formattingOpen}
         sidebarOpen={sidebarOpen}
         onOpenDocPicker={async () => {
           await refreshWorkspaceList();
           setShowDocPicker(true);
         }}
         onChangeMode={handleChangeMode}
+        onToggleOutline={ui === 'folio' ? () => setOutlineOpen((v) => !v) : undefined}
+        onToggleFormatting={ui === 'folio' ? () => setFormattingOpen((v) => !v) : undefined}
         onOpenMcpModal={() => setShowMcpModal(true)}
         onOpenCompareModal={() => {
           void handleOpenCompareModal();
         }}
         onSaveWorkingCopy={handleSaveWorkingCopy}
         onOpenExportModal={() => setShowExportModal(true)}
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
+        onOpenShortcutsHelp={reviewFlow.openShortcutsHelp}
         onToggleSidebar={() => {
           autoCollapsedSidebarForCommentsRef.current = false;
           setSidebarOpen((v) => !v);
@@ -1112,7 +1324,7 @@ export default function App() {
             <a
               href={redlinePreview.downloadUrl}
               download={redlinePreview.fileName}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium action-secondary"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper text-ink border border-check-strong transition-colors"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Pobierz</span>
@@ -1121,7 +1333,7 @@ export default function App() {
               type="button"
               data-testid="exit-redline-preview-btn"
               onClick={handleExitRedlinePreview}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium action-primary"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-meta font-medium action-primary transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Wróć do dokumentu roboczego</span>
@@ -1139,16 +1351,16 @@ export default function App() {
       )}
 
       {connectingDropped > 0 && (
-        <div role="alert" data-testid="connecting-dropped-input" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-3 border-b bg-danger-soft text-danger border-danger-strong">
-          <span className="min-w-0">{CONNECTING_DROPPED_MESSAGE(connectingDropped)}</span>
-          <button type="button" className="underline" onClick={() => setConnectingDropped(0)}>Rozumiem</button>
+        <div role="alert" data-testid="connecting-dropped-input" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center justify-between gap-3 border-b bg-danger-soft text-danger border-danger-strong">
+          <span className="min-w-0 flex-1">{CONNECTING_DROPPED_MESSAGE(connectingDropped)}</span>
+          <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 transition-colors" onClick={() => setConnectingDropped(0)}>Rozumiem</button>
         </div>
       )}
 
       {switchDropped > 0 && (
-        <div role="alert" data-testid="switch-dropped-input" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-3 border-b bg-danger-soft text-danger border-danger-strong">
-          <span className="min-w-0">{SWITCH_DROPPED_MESSAGE(switchDropped)}</span>
-          <button type="button" className="underline" onClick={() => setSwitchDropped(0)}>Rozumiem</button>
+        <div role="alert" data-testid="switch-dropped-input" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center justify-between gap-3 border-b bg-danger-soft text-danger border-danger-strong">
+          <span className="min-w-0 flex-1">{SWITCH_DROPPED_MESSAGE(switchDropped)}</span>
+          <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 transition-colors" onClick={() => setSwitchDropped(0)}>Rozumiem</button>
         </div>
       )}
 
@@ -1191,7 +1403,7 @@ export default function App() {
                 data-alias={warning.alias}
                 disabled={busyAlias !== null}
                 onClick={() => void handleSetAuthorAlias(warning.alias, true).catch(() => undefined)}
-                className="underline font-medium shrink-0 disabled:opacity-50"
+                className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-check-strong shrink-0 disabled:opacity-50 transition-colors"
               >
                 {busyAlias === warning.alias
                   ? 'Zapisywanie…'
@@ -1204,14 +1416,14 @@ export default function App() {
 
       {/* R-WC1 / R-WC3: external disk change to X.docx or X.asystent.docx with reload, compare-disk and save-copy */}
       {!redlinePreview && externalChange && (
-        <div role="alert" data-testid="external-change-banner" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-3 border-b bg-danger-soft text-danger border-danger-strong">
+        <div role="alert" data-testid="external-change-banner" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-2.5 border-b bg-danger-soft text-danger border-danger-strong">
           <span className="min-w-0 flex-1">{externalChange.message}</span>
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={isReloading || isSavingCopy}
               onClick={() => void handleReloadFromDisk(false)}
-              className="underline font-medium shrink-0 disabled:opacity-50"
+              className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 disabled:opacity-50 transition-colors"
             >
               {isReloading ? 'Przeładowywanie…' : 'Przeładuj z dysku'}
             </button>
@@ -1220,7 +1432,7 @@ export default function App() {
                 type="button"
                 disabled={isReloading || isComparing || isSavingCopy}
                 onClick={() => void handleCompareWithDisk()}
-                className="underline font-medium shrink-0 disabled:opacity-50"
+                className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 disabled:opacity-50 transition-colors"
               >
                 {isComparing && diskCompare ? 'Porównywanie…' : 'Porównaj z wersją na dysku (redline)'}
               </button>
@@ -1229,7 +1441,7 @@ export default function App() {
               type="button"
               disabled={isReloading || isSavingCopy}
               onClick={() => void handleSaveSessionAsCopy()}
-              className="underline font-medium shrink-0 disabled:opacity-50"
+              className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 disabled:opacity-50 transition-colors"
             >
               {isSavingCopy ? 'Zapisywanie kopii…' : 'Zignoruj i zapisz jako kopię'}
             </button>
@@ -1237,68 +1449,101 @@ export default function App() {
         </div>
       )}
 
-      {/* Non-intrusive inline feedback banner when an action completes or is rejected */}
-      {notice && (
-        <div
-          role="status"
-          className={`shrink-0 px-4 lg:px-6 py-2 text-label flex items-center justify-between gap-3 border-b ${
-            notice.kind === 'error'
-              ? 'bg-danger-soft text-danger border-danger-strong'
-              : 'bg-confirm-soft text-confirm border-confirm-strong'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {notice.kind === 'error' ? (
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 text-danger" aria-hidden="true" />
-            ) : (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-confirm" aria-hidden="true" />
-            )}
-            <span className="truncate">{notice.message}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            aria-label="Zamknij komunikat"
-            className="p-1 rounded-ui hover:bg-selected shrink-0 transition-colors"
+      {/* High-contrast top banner ONLY for error notices (suppressed when duplicate of external-change-banner); info notices float inside canvas */}
+      {notice &&
+        notice.kind === 'error' &&
+        !(
+          !redlinePreview &&
+          externalChange &&
+          /zmienił się na dysku poza TropWord|usunięty z dysku/i.test(notice.message)
+        ) && (
+          <div
+            role="status"
+            className="shrink-0 px-4 lg:px-6 py-2 text-label flex items-start justify-between gap-3 border-b bg-danger-soft text-danger border-danger-strong"
           >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {/* Main Split Workbench: A4 Document Canvas + Collapsible Right Inspector */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {redlinePreview ? (
-          <Suspense fallback={<div className="flex-1 p-6 text-label text-muted">Wczytywanie podglądu porównania…</div>}>
-            <RedlinePreviewView
-              key={redlinePreview.bytesUrl}
-              ref={redlinePreviewRef}
-              fileName={redlinePreview.fileName}
-              bytesUrl={redlinePreview.bytesUrl}
-              onNotice={notify}
-            />
-          </Suspense>
-        ) : ui === 'folio' ? (
-          <Suspense fallback={<div className="flex-1 p-6 text-label">Wczytywanie edytora…</div>}>
-            <FolioDocumentView key={`${model.docId}:${reloadNonce}`} ref={folioRef} docId={model.docId} mode={model.mode} lawyerAuthor={defaultAuthor} onNotice={notify} onInputGuard={() => setInputGuarded(true)} onCommentsSidebarSurfaceChange={handleCommentsSidebarSurfaceChange} />
-          </Suspense>
-        ) : (
-        <DocumentSheet
-          model={model}
-          lawyerAuthor={defaultAuthor}
-          highlightedAnchorId={highlightedAnchorId}
-          activeChangeId={activeChangeId}
-          onSelectChange={setActiveChangeId}
-          onAcceptChange={handleAcceptChange}
-          onRejectChange={handleRejectChange}
-          onManualEdit={handleManualEdit}
-          onInsertClause={handleInsertClause}
-          onReplyComment={handleReplyComment}
-          onAddComment={handleAddComment}
-          onResolveComment={handleResolveComment}
-          onApplyTypography={handleApplyTypography}
-        />
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-danger" aria-hidden="true" />
+              <span className="leading-snug break-words">{notice.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Zamknij komunikat"
+              className="p-1 rounded-ui hover:bg-danger-strong/50 shrink-0 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
         )}
+
+      {/* Main Split Workbench: A4 Document Canvas + Collapsible Right Inspector (isolated at z-10 so TopBar z-40 menus always paint above Folio's internal z-50 toolbar, while modals stay z-50 above TopBar) */}
+      <div className="relative z-10 isolate flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {redlinePreview ? (
+            <Suspense fallback={<div className="flex-1 p-6 text-label text-muted">Wczytywanie podglądu porównania…</div>}>
+              <RedlinePreviewView
+                key={redlinePreview.bytesUrl}
+                ref={redlinePreviewRef}
+                fileName={redlinePreview.fileName}
+                bytesUrl={redlinePreview.bytesUrl}
+                onNotice={notify}
+              />
+            </Suspense>
+          ) : ui === 'folio' ? (
+            <Suspense fallback={<div className="flex-1 p-6 text-label">Wczytywanie edytora…</div>}>
+              <FolioDocumentView
+                key={`${model.docId}:${reloadNonce}`}
+                ref={folioRef}
+                docId={model.docId}
+                mode={model.mode}
+                lawyerAuthor={defaultAuthor}
+                outlineOpen={outlineOpen}
+                formattingOpen={formattingOpen}
+                commentCount={snapshot.comments.length}
+                onNotice={notify}
+                onInputGuard={() => setInputGuarded(true)}
+                onCommentsSidebarSurfaceChange={handleCommentsSidebarSurfaceChange}
+                onSyncStatusChange={setFolioSync}
+              />
+            </Suspense>
+          ) : (
+            <DocumentSheet
+              model={model}
+              lawyerAuthor={defaultAuthor}
+              highlightedAnchorId={highlightedAnchorId}
+              activeChangeId={activeChangeId}
+              onSelectChange={setActiveChangeId}
+              onAcceptChange={handleAcceptChange}
+              onRejectChange={handleRejectChange}
+              onManualEdit={handleManualEdit}
+              onInsertClause={handleInsertClause}
+              onReplyComment={handleReplyComment}
+              onAddComment={handleAddComment}
+              onResolveComment={handleResolveComment}
+              onApplyTypography={handleApplyTypography}
+            />
+          )}
+
+          {/* Floating bottom-center info toast inside canvas column (0px layout shift, strictly above Canvas Micro-Pill) */}
+          {notice && notice.kind === 'info' && (
+            <div
+              role="status"
+              data-testid="info-toast"
+              className="absolute bottom-14 left-1/2 -translate-x-1/2 z-50 max-w-[min(480px,calc(100%-2rem))] bg-tooltip text-on-tooltip border border-white/10 rounded-full shadow-dialog px-3.5 py-2 text-label flex items-center gap-2.5"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-confirm-dot" aria-hidden="true" />
+              <span className="truncate">{notice.message}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label="Zamknij komunikat"
+                className="p-0.5 rounded-full opacity-75 hover:opacity-100 shrink-0 transition-opacity"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
 
         {sidebarOpen && (
           redlinePreview ? (
@@ -1307,7 +1552,7 @@ export default function App() {
               trackedChanges={redlinePreview.trackedChanges}
               comments={redlinePreview.comments}
               activeChangeId={redlineActiveChangeId}
-              shortcutsDisabled={showExportModal || showCompareModal || showMcpModal || showDocPicker}
+              shortcutsDisabled={showExportModal || showCompareModal || showMcpModal || showDocPicker || showCommandPalette}
               onJumpToAnchor={handleJumpToRedlineAnchor}
             />
           ) : (
@@ -1331,6 +1576,7 @@ export default function App() {
               lostInternalMarks={snapshot?.lostInternalMarks}
               lawyerAuthor={defaultAuthor}
               confirmedAuthorAliases={snapshot?.confirmedAuthorAliases}
+              filterFocusNonce={filterFocusNonce}
               {...reviewFlow.inspectorProps}
             />
           )
@@ -1470,6 +1716,12 @@ export default function App() {
       )}
       {reviewFlow.showShortcutsHelp && (
         <ShortcutsHelpModal onClose={reviewFlow.closeShortcutsHelp} />
+      )}
+      {showCommandPalette && (
+        <CommandPaletteModal
+          items={commandPaletteItems}
+          onClose={() => setShowCommandPalette(false)}
+        />
       )}
     </div>
   );

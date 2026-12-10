@@ -98,6 +98,7 @@ test.describe('R3i', () => {
       const hub = await startHub([fixture]);
       try {
         const docId = await openFixture(page, hub, fixture);
+        await page.getByTestId('toggle-formatting-btn').click();
         const view = page.getByTestId('folio-view');
         const undo = () => view.getByRole('button', { name: 'Cofnij' }).click();
         const redo = () => view.getByRole('button', { name: 'Wykonaj ponownie' }).click();
@@ -146,6 +147,7 @@ test.describe('R3i', () => {
       const hub = await startHub([fixture]);
       try {
         const docId = await openFixture(page, hub, fixture);
+        await page.getByTestId('toggle-formatting-btn').click();
         const button = page.getByTestId('folio-view').getByRole('button', { name: 'Lista punktowana' });
         if (!(await button.isVisible())) {
           await expect(page.getByTestId('folio-bullet-hint')).toBeVisible();
@@ -218,6 +220,7 @@ test.describe('R3i', () => {
     const hub = await startHub(['p3000-lo']);
     try {
       const docId = await openFixture(page, hub, 'p3000-lo');
+      await page.getByTestId('toggle-formatting-btn').click();
       await select(page, 'end');
       let release!: () => void;
       const released = new Promise<void>((resolve) => { release = resolve; });
@@ -255,6 +258,7 @@ test.describe('R3i', () => {
     const hub = await startHub(['p3000-lo']);
     try {
       const docId = await openFixture(page, hub, 'p3000-lo');
+      await page.getByTestId('toggle-formatting-btn').click();
       await select(page, 'end');
       let release!: () => void;
       const released = new Promise<void>((resolve) => { release = resolve; });

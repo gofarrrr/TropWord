@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Keyboard,
   MessageSquare,
+  MoreHorizontal,
   RefreshCw,
   Scale,
   Search,
@@ -81,6 +82,8 @@ interface InspectorPanelProps {
   onChangeAutoAdvance?: (enabled: boolean) => void;
   onOpenShortcutsHelp?: () => void;
   onStepChange?: (direction: 'next' | 'prev') => void;
+  /** Incremented by the `/` shortcut in App to open & focus the filter drawer. */
+  filterFocusNonce?: number;
 }
 
 export function InspectorPanel({
@@ -114,6 +117,7 @@ export function InspectorPanel({
   onChangeAutoAdvance,
   onOpenShortcutsHelp,
   onStepChange,
+  filterFocusNonce = 0,
 }: InspectorPanelProps) {
   const [uncontrolledScope, setUncontrolledScope] = useState<ReviewScope>('assistant');
   const [uncontrolledAuthor, setUncontrolledAuthor] = useState<string>('');
@@ -122,22 +126,42 @@ export function InspectorPanel({
   const [auditFilter, setAuditFilter] = useState<'all' | AuditCheckType>('all');
   const [auditOnlyNeedsAttention, setAuditOnlyNeedsAttention] = useState<boolean>(false);
   const [auditIncludeOrphanSpaces, setAuditIncludeOrphanSpaces] = useState<boolean>(false);
+  const [filterDrawerOpen, setFilterDrawerOpen] = useState<boolean>(
+    () => normalizeSearchQuery(controlledSearch ?? '').length > 0 || (controlledAuthor ?? '').length > 0,
+  );
+  const [panelMenuOpen, setPanelMenuOpen] = useState<boolean>(false);
   const [authorMenuOpen, setAuthorMenuOpen] = useState<boolean>(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const panelMenuRef = useRef<HTMLDivElement>(null);
   const authorMenuRef = useRef<HTMLDivElement>(null);
+  const lastFocusNonceRef = useRef(filterFocusNonce);
+  const pendingSearchFocusRef = useRef(false);
 
   useEffect(() => {
-    if (!authorMenuOpen) return;
+    if (filterFocusNonce === lastFocusNonceRef.current) return;
+    lastFocusNonceRef.current = filterFocusNonce;
+    pendingSearchFocusRef.current = true;
+    setFilterDrawerOpen(true);
+  }, [filterFocusNonce]);
+
+  useEffect(() => {
+    if (!authorMenuOpen && !panelMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (authorMenuRef.current && !authorMenuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (authorMenuOpen && authorMenuRef.current && !authorMenuRef.current.contains(target)) {
         setAuthorMenuOpen(false);
+      }
+      if (panelMenuOpen && panelMenuRef.current && !panelMenuRef.current.contains(target)) {
+        setPanelMenuOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
         setAuthorMenuOpen(false);
+        setPanelMenuOpen(false);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -146,7 +170,7 @@ export function InspectorPanel({
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [authorMenuOpen]);
+  }, [authorMenuOpen, panelMenuOpen]);
 
   const scope = controlledScope ?? uncontrolledScope;
   const author = controlledAuthor ?? uncontrolledAuthor;
@@ -237,6 +261,14 @@ export function InspectorPanel({
 
   const openComments = comments.filter((c) => !c.resolved);
   const hasTextOrAuthorFilter = normalizeSearchQuery(search).length > 0 || author.length > 0;
+  const isFilterDrawerOpen = filterDrawerOpen;
+
+  useEffect(() => {
+    if (!isFilterDrawerOpen || !pendingSearchFocusRef.current) return;
+    pendingSearchFocusRef.current = false;
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, [isFilterDrawerOpen, filterFocusNonce]);
 
   const activeChangeIndex = activeChangeId
     ? visibleChanges.findIndex((c) => c.changeId === activeChangeId)
@@ -266,26 +298,28 @@ export function InspectorPanel({
     });
   }, [allAuditFindings, auditFilter, auditOnlyNeedsAttention, search]);
 
+  const auditTotalCount = audit?.summary.total ?? 0;
+
   return (
     <aside
       aria-label="Panel zmian i audytu prawniczego"
-      className="w-full lg:w-[324px] xl:w-[340px] 2xl:w-[380px] shrink-0 bg-paper border-t lg:border-t-0 lg:border-l border-rule flex flex-col overflow-hidden"
+      className="w-full lg:w-[324px] xl:w-[344px] 2xl:w-[380px] shrink-0 bg-bar border-t lg:border-t-0 lg:border-l border-rule flex flex-col overflow-hidden"
     >
-      {/* 2-Tab Navigation Header (Trop underline tab bar) + shortcuts help button */}
-      <div className="shrink-0 bg-paper border-b border-rule px-4 flex items-center justify-between gap-2">
+      {/* Row 1 (~40px): Underline tabs + 🔍 filter toggle / ↻ audit refresh + ⋯ panel menu */}
+      <div className="h-10 shrink-0 bg-bar border-b border-rule px-3 flex items-center justify-between gap-2">
         <div
           role="tablist"
           aria-label="Zakładki inspektora"
-          className="flex items-center gap-4 min-w-0"
+          className="flex items-center gap-3.5 h-full min-w-0"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'changes'}
             onClick={() => onChangeTab('changes')}
-            className={`py-2.5 -mb-px text-ui font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+            className={`h-full -mb-px text-label font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
               activeTab === 'changes'
-                ? 'border-ink text-heading'
+                ? 'border-heading text-heading'
                 : 'border-transparent text-muted hover:text-ink'
             }`}
           >
@@ -299,232 +333,355 @@ export function InspectorPanel({
             type="button"
             role="tab"
             aria-selected={activeTab === 'audit'}
+            aria-label={`Audyt prawniczy (${auditTotalCount})`}
             onClick={() => onChangeTab('audit')}
-            className={`py-2.5 -mb-px text-ui font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+            className={`h-full -mb-px text-label font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
               activeTab === 'audit'
-                ? 'border-ink text-heading'
+                ? 'border-heading text-heading'
                 : 'border-transparent text-muted hover:text-ink'
             }`}
           >
-            <span>Audyt prawniczy</span>
+            <span>Audyt</span>
             <span className="font-mono text-meta text-muted tabular-nums">
-              ({audit?.summary.total ?? 0})
+              ({auditTotalCount})
             </span>
           </button>
         </div>
 
-        {onOpenShortcutsHelp && (
-          <button
-            type="button"
-            onClick={onOpenShortcutsHelp}
-            aria-label="Skróty klawiaturowe (?)"
-            title="Skróty klawiaturowe (?)"
-            data-testid="shortcuts-help-trigger"
-            className="inline-flex items-center gap-1 px-1.5 py-1 text-meta font-mono text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors shrink-0"
-          >
-            <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>?</span>
-          </button>
-        )}
+        <div className="flex items-center gap-0.5 shrink-0">
+          {activeTab === 'changes' ? (
+            <button
+              type="button"
+              data-testid="inspector-filter-toggle"
+              aria-label="Szukaj i filtruj (/)"
+              aria-pressed={isFilterDrawerOpen}
+              aria-expanded={isFilterDrawerOpen}
+              title={
+                !isFilterDrawerOpen && hasTextOrAuthorFilter
+                  ? 'Aktywny filtr zmian — kliknij, aby rozwinąć (/)'
+                  : 'Szukaj i filtruj zmiany (/)'
+              }
+              onClick={() => {
+                if (isFilterDrawerOpen) {
+                  setFilterDrawerOpen(false);
+                } else {
+                  pendingSearchFocusRef.current = true;
+                  setFilterDrawerOpen(true);
+                }
+              }}
+              className={`relative inline-flex items-center justify-center w-7 h-7 action-ghost transition-colors ${
+                !isFilterDrawerOpen && hasTextOrAuthorFilter ? 'bg-check-soft/75 text-heading' : ''
+              }`}
+            >
+              <Search className="w-3.5 h-3.5" aria-hidden="true" />
+              {hasTextOrAuthorFilter && (
+                <span
+                  data-testid="inspector-filter-active-dot"
+                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-check-dot"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onRunAudit({ includeOrphanSpaces: auditIncludeOrphanSpaces })}
+              disabled={isAuditing}
+              aria-label="Uruchom audyt"
+              title="Uruchom ponownie lokalny audyt deterministyczny"
+              className="inline-flex items-center gap-1 h-7 px-2 text-meta font-medium action-ghost transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw
+                className={`w-3 h-3 ${isAuditing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>Odśwież</span>
+            </button>
+          )}
+
+          {/* Panel options overflow menu (⋯) */}
+          <div ref={panelMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="inspector-more-btn"
+              aria-label="Opcje panelu"
+              aria-haspopup="menu"
+              aria-expanded={panelMenuOpen}
+              title="Opcje panelu i skróty"
+              onClick={() => setPanelMenuOpen((open) => !open)}
+              className={`inline-flex items-center justify-center w-7 h-7 action-ghost transition-colors ${
+                panelMenuOpen ? 'bg-selected text-heading' : ''
+              }`}
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+
+            {panelMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Opcje panelu zmian"
+                className="absolute right-0 mt-1.5 w-64 bg-card border border-edge rounded-ui shadow-dialog p-1 z-40"
+              >
+                <label className="w-full px-2.5 py-1.5 rounded-ui text-meta text-ink hover:bg-surface flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoAdvance}
+                    onChange={(e) => setAutoAdvance(e.target.checked)}
+                    data-testid="auto-advance-toggle"
+                    className="w-3.5 h-3.5 rounded-sm accent-[var(--primary)] shrink-0"
+                  />
+                  <span>Po decyzji przejdź do następnej</span>
+                </label>
+
+                {onOpenShortcutsHelp && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="shortcuts-help-trigger"
+                    onClick={() => {
+                      setPanelMenuOpen(false);
+                      onOpenShortcutsHelp();
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-ui text-meta text-ink hover:bg-surface flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <Keyboard className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
+                      <span>Skróty klawiaturowe</span>
+                    </span>
+                    <kbd className="font-mono text-[11px] text-muted bg-surface px-1.5 py-0.5 rounded-ui shrink-0">
+                      ?
+                    </kbd>
+                  </button>
+                )}
+
+                {hasTextOrAuthorFilter && (
+                  <>
+                    <div className="my-1 border-t border-rule" role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        clearFilters();
+                        setFilterDrawerOpen(false);
+                        setPanelMenuOpen(false);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-ui text-meta text-danger hover:bg-danger-soft transition-colors"
+                    >
+                      Wyczyść filtry
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* TAB 1: ZMIANY (Karty Co / Gdzie / Dlaczego) */}
       {activeTab === 'changes' && (
         <div role="tabpanel" className="flex-1 flex flex-col overflow-hidden">
-          {/* Sub-header controls */}
-          <div className="shrink-0 px-4 py-2.5 bg-paper border-b border-rule space-y-2">
-            {/* Scope segmented control: Asystent / Do sprawdzenia / Wszystkie */}
+          {/* Row 2 (~40px): Single-line non-wrapping scope pill + right-aligned < 1 / N > stepper */}
+          <div className="shrink-0 px-2.5 xl:px-3 py-1.5 bg-bar border-b border-rule flex items-center justify-between gap-1.5">
             <div
               role="group"
               aria-label="Zakres przeglądu"
-              className="flex flex-wrap items-center gap-0.5 p-0.5 bg-surface border border-rule rounded-ui"
+              className="inline-flex flex-nowrap items-center gap-0.5 p-0.5 bg-selected/65 rounded-ui min-w-0"
             >
               <button
                 type="button"
                 aria-pressed={scope === 'assistant'}
+                aria-label={`Asystent (${assistantChanges.length})`}
                 onClick={() => setScope('assistant')}
-                className={`px-1.5 py-1 text-meta font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
+                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-[5px] transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'assistant'
-                    ? 'bg-selected text-ink'
-                    : 'text-muted hover:text-ink hover:bg-selected/60'
+                    ? 'bg-card text-heading shadow-2xs'
+                    : 'text-muted hover:text-ink'
                 }`}
               >
                 {assistantChanges.length > 0 && (
-                  <span className="trop-dot bg-check-dot" aria-hidden="true" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-check-dot shrink-0" aria-hidden="true" />
                 )}
-                <span>Asystent ({assistantChanges.length})</span>
+                <span>Asystent</span>
+                <span className="opacity-75">{assistantChanges.length}</span>
               </button>
               <button
                 type="button"
                 aria-pressed={scope === 'needs_attention'}
+                aria-label={`Do sprawdzenia (${attentionTotalCount})`}
+                title={`Do sprawdzenia (${attentionTotalCount})`}
                 onClick={() => setScope('needs_attention')}
                 data-testid="filter-needs-attention"
-                className={`px-1.5 py-1 text-meta font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
+                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-[5px] transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'needs_attention'
-                    ? 'bg-selected text-ink'
-                    : 'text-muted hover:text-ink hover:bg-selected/60'
+                    ? 'bg-card text-heading shadow-2xs'
+                    : 'text-muted hover:text-ink'
                 }`}
               >
-                <span>Do sprawdzenia ({attentionTotalCount})</span>
+                <span>Uwaga</span>
+                <span className="opacity-75">{attentionTotalCount}</span>
               </button>
               <button
                 type="button"
                 aria-pressed={scope === 'all'}
+                aria-label={`Wszystkie (${trackedChanges.length})`}
                 onClick={() => setScope('all')}
-                className={`px-1.5 py-1 text-meta font-medium rounded-ui transition-colors whitespace-nowrap ${
+                className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-[5px] transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
                   scope === 'all'
-                    ? 'bg-selected text-ink'
-                    : 'text-muted hover:text-ink hover:bg-selected/60'
+                    ? 'bg-card text-heading shadow-2xs'
+                    : 'text-muted hover:text-ink'
                 }`}
               >
-                Wszystkie ({trackedChanges.length})
+                <span>Wszystkie</span>
+                <span className="opacity-75">{trackedChanges.length}</span>
               </button>
             </div>
 
-            {/* Text search across changes and comments */}
-            <div className="relative">
-              <Search
-                className="w-3.5 h-3.5 text-muted pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Szukaj w zmianach i komentarzach…"
-                aria-label="Szukaj w zmianach i komentarzach"
-                data-testid="review-search-input"
-                className="field w-full pl-8 pr-7 py-1 text-meta"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch('')}
-                  aria-label="Wyczyść wyszukiwanie"
-                  className="p-0.5 text-muted hover:text-ink rounded-ui absolute right-1.5 top-1/2 -translate-y-1/2"
-                >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-
-            {/* Author filter + bulk assistant accept */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div ref={authorMenuRef} className="relative flex-1 min-w-[130px]">
-                <button
-                  type="button"
-                  onClick={() => setAuthorMenuOpen((open) => !open)}
-                  aria-label="Filtruj według autora"
-                  aria-haspopup="menu"
-                  aria-expanded={authorMenuOpen}
-                  data-testid="review-author-filter"
-                  className="field w-full px-2 py-1 text-meta flex items-center justify-between gap-1.5 text-left"
-                >
-                  <span className="truncate">{author || 'Wszyscy autorzy'}</span>
-                  <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
-                </button>
-                {authorMenuOpen && (
-                  <div
-                    role="menu"
-                    aria-label="Wybierz autora"
-                    className="absolute left-0 right-0 mt-1 z-30 bg-card border border-edge rounded-ui shadow-dialog py-1 max-h-48 overflow-y-auto"
+            {visibleChanges.length > 0 && (
+              <div className="inline-flex items-center gap-0.5 shrink-0">
+                {onStepChange && (
+                  <button
+                    type="button"
+                    onClick={() => onStepChange('prev')}
+                    aria-label="Poprzednia zmiana (K)"
+                    title="Poprzednia zmiana (K)"
+                    className="p-0.5 text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors"
                   >
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={author === ''}
-                      onClick={() => {
-                        setAuthor('');
-                        setAuthorMenuOpen(false);
-                      }}
-                      className={`w-full px-2.5 py-1.5 text-left text-meta flex items-center justify-between gap-2 transition-colors ${
-                        author === '' ? 'bg-selected text-ink font-medium' : 'text-ink hover:bg-surface'
-                      }`}
-                    >
-                      <span className="truncate">Wszyscy autorzy</span>
-                      {author === '' && <Check className="w-3.5 h-3.5 shrink-0 text-ink" aria-hidden="true" />}
-                    </button>
-                    {availableAuthors.map((name) => (
-                      <button
-                        key={name}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={author === name}
-                        onClick={() => {
-                          setAuthor(name);
-                          setAuthorMenuOpen(false);
-                        }}
-                        className={`w-full px-2.5 py-1.5 text-left text-meta flex items-center justify-between gap-2 transition-colors ${
-                          author === name ? 'bg-selected text-ink font-medium' : 'text-ink hover:bg-surface'
-                        }`}
-                      >
-                        <span className="truncate">{name}</span>
-                        {author === name && <Check className="w-3.5 h-3.5 shrink-0 text-ink" aria-hidden="true" />}
-                      </button>
-                    ))}
-                  </div>
+                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+                <span
+                  data-testid="active-change-counter"
+                  className="font-mono text-[11px] text-muted tabular-nums whitespace-nowrap px-0.5"
+                >
+                  {activeChangeIndex >= 0 ? `${activeChangeIndex + 1} / ${visibleChanges.length}` : `0 / ${visibleChanges.length}`}
+                </span>
+                {onStepChange && (
+                  <button
+                    type="button"
+                    onClick={() => onStepChange('next')}
+                    aria-label="Następna zmiana (J)"
+                    title="Następna zmiana (J)"
+                    className="p-0.5 text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Collapsible Filter Drawer (Search + Author) */}
+          {isFilterDrawerOpen && (
+            <div
+              data-testid="inspector-filter-drawer"
+              className="shrink-0 px-3 py-2 bg-chrome/60 border-b border-rule space-y-1.5"
+            >
+              <div className="relative">
+                <Search
+                  className="w-3.5 h-3.5 text-muted pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setFilterDrawerOpen(false);
+                    }
+                  }}
+                  placeholder="Szukaj w zmianach i komentarzach…"
+                  aria-label="Szukaj w zmianach i komentarzach"
+                  data-testid="review-search-input"
+                  className="field w-full pl-8 pr-7 py-1 text-meta"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    aria-label="Wyczyść wyszukiwanie"
+                    className="p-0.5 text-muted hover:text-ink rounded-ui absolute right-1.5 top-1/2 -translate-y-1/2"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => onAcceptAllAi(eligibleAssistantIds)}
-                disabled={isAcceptingAllAi || eligibleAssistantIds.length === 0}
-                title="Zmiany oznaczone jako „do sprawdzenia” rozstrzygnij osobno."
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-meta font-medium action-secondary transition-colors whitespace-nowrap shrink-0"
-              >
-                <CheckCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Przyjmij zmiany Asystenta ({eligibleAssistantIds.length})</span>
-              </button>
-            </div>
-
-            {/* Auto-advance option + active position / step buttons */}
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <label className="inline-flex items-center gap-1.5 text-meta text-muted cursor-pointer select-none min-w-0">
-                <input
-                  type="checkbox"
-                  checked={autoAdvance}
-                  onChange={(e) => setAutoAdvance(e.target.checked)}
-                  data-testid="auto-advance-toggle"
-                  className="w-3.5 h-3.5 rounded-sm accent-[var(--primary)] shrink-0"
-                />
-                <span className="truncate">Po decyzji przejdź do następnej</span>
-              </label>
-
-              {visibleChanges.length > 0 && (
-                <div className="inline-flex items-center gap-1 shrink-0">
-                  {onStepChange && (
-                    <button
-                      type="button"
-                      onClick={() => onStepChange('prev')}
-                      aria-label="Poprzednia zmiana (K)"
-                      title="Poprzednia zmiana (K)"
-                      className="p-0.5 text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                  <span
-                    data-testid="active-change-counter"
-                    className="font-mono text-meta text-muted tabular-nums whitespace-nowrap"
+              <div className="flex items-center gap-1.5">
+                <div ref={authorMenuRef} className="relative flex-1 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setAuthorMenuOpen((open) => !open)}
+                    aria-label="Filtruj według autora"
+                    aria-haspopup="menu"
+                    aria-expanded={authorMenuOpen}
+                    data-testid="review-author-filter"
+                    className="field w-full px-2 py-1 text-meta flex items-center justify-between gap-1.5 text-left"
                   >
-                    {activeChangeIndex >= 0 ? `${activeChangeIndex + 1} / ${visibleChanges.length}` : `0 / ${visibleChanges.length}`}
-                  </span>
-                  {onStepChange && (
-                    <button
-                      type="button"
-                      onClick={() => onStepChange('next')}
-                      aria-label="Następna zmiana (J)"
-                      title="Następna zmiana (J)"
-                      className="p-0.5 text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors"
+                    <span className="truncate">{author || 'Wszyscy autorzy'}</span>
+                    <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
+                  </button>
+                  {authorMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Wybierz autora"
+                      className="absolute left-0 right-0 mt-1 z-30 bg-card border border-edge rounded-ui shadow-dialog py-1 max-h-48 overflow-y-auto"
                     >
-                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={author === ''}
+                        onClick={() => {
+                          setAuthor('');
+                          setAuthorMenuOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 text-left text-meta flex items-center justify-between gap-2 transition-colors ${
+                          author === '' ? 'bg-selected text-ink font-medium' : 'text-ink hover:bg-surface'
+                        }`}
+                      >
+                        <span className="truncate">Wszyscy autorzy</span>
+                        {author === '' && <Check className="w-3.5 h-3.5 shrink-0 text-ink" aria-hidden="true" />}
+                      </button>
+                      {availableAuthors.map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={author === name}
+                          onClick={() => {
+                            setAuthor(name);
+                            setAuthorMenuOpen(false);
+                          }}
+                          className={`w-full px-2.5 py-1.5 text-left text-meta flex items-center justify-between gap-2 transition-colors ${
+                            author === name ? 'bg-selected text-ink font-medium' : 'text-ink hover:bg-surface'
+                          }`}
+                        >
+                          <span className="truncate">{name}</span>
+                          {author === name && <Check className="w-3.5 h-3.5 shrink-0 text-ink" aria-hidden="true" />}
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
-              )}
+
+                {hasTextOrAuthorFilter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearFilters();
+                      setFilterDrawerOpen(false);
+                    }}
+                    className="px-2 py-1 text-meta text-muted hover:text-ink hover:bg-selected rounded-ui shrink-0 transition-colors"
+                  >
+                    Wyczyść
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Screen-reader status for active change selection */}
           <div className="sr-only" aria-live="polite" aria-atomic="true">
@@ -533,10 +690,36 @@ export function InspectorPanel({
               : ''}
           </div>
 
-          <div ref={scrollContainerRef} className="flex-1 overflow-y-auto divide-y divide-rule">
+          <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2">
+            {/* Pinned lostInternalMarks alert at TOP of Changes stream so export blockers are never buried */}
+            {lostInternalMarks && lostInternalMarks.length > 0 && onSetCommentInternal && (
+              <div
+                id="lost-internal-marks"
+                role="alert"
+                className="p-3 bg-gap-soft border border-gap-strong rounded-lg space-y-2 text-label"
+              >
+                <p className="font-medium text-gap flex items-start gap-2">
+                  <span className="trop-dot bg-gap-dot mt-1.5" aria-hidden="true" />
+                  <span>{`Nie znaleziono w pliku komentarzy oznaczonych jako wewnętrzne (liczba: ${lostInternalMarks.length}). Eksport dla drugiej strony jest zablokowany, dopóki nie zdejmiesz starego oznaczenia i nie oznaczysz komentarza jeszcze raz.`}</span>
+                </p>
+                {lostInternalMarks.map((mark) => (
+                  <div key={mark.stableId} className="flex items-center justify-between gap-3">
+                    <span className="text-muted truncate">{`„${mark.preview || '(bez tekstu)'}”`}</span>
+                    <button
+                      type="button"
+                      onClick={() => onSetCommentInternal(mark.stableId, false)}
+                      className="text-ink font-medium hover:underline shrink-0"
+                    >
+                      Zdejmij oznaczenie
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {visibleChanges.length === 0 ? (
               hasTextOrAuthorFilter ? (
-                <div className="px-5 py-8 text-center space-y-2">
+                <div className="px-4 py-8 text-center space-y-2">
                   <p className="text-ui font-medium text-heading">
                     Brak zmian pasujących do filtrów
                   </p>
@@ -552,16 +735,16 @@ export function InspectorPanel({
                   </button>
                 </div>
               ) : scope === 'needs_attention' && visibleAttentionAuditFindings.length > 0 ? (
-                <div className="px-5 py-6 text-center space-y-1.5">
-                  <p className="text-ui font-medium text-heading">
+                <div className="px-4 py-5 text-center space-y-1">
+                  <p className="text-label font-medium text-heading">
                     Brak otwartych propozycji zmian do sprawdzenia
                   </p>
-                  <p className="text-label text-muted leading-relaxed">
+                  <p className="text-meta text-muted leading-relaxed">
                     Poniżej pozostały nierozstrzygnięte uwagi audytu prawniczego.
                   </p>
                 </div>
               ) : (
-                <div className="px-5 py-10 text-center space-y-2">
+                <div className="px-4 py-10 text-center space-y-2">
                   <p className="text-ui font-medium text-heading">
                     {trackedChanges.length > 0 ? 'Brak otwartych zmian Asystenta' : 'Brak otwartych propozycji zmian'}
                   </p>
@@ -583,17 +766,17 @@ export function InspectorPanel({
                     data-change-id={change.changeId}
                     data-selected={isSelected ? 'true' : 'false'}
                     aria-current={isSelected ? 'true' : undefined}
-                    className={`px-4 py-3.5 border-l-2 transition-colors ${
+                    className={`px-3 py-2.5 rounded-lg border transition-all ${
                       isSelected
                         ? isAssistant
-                          ? 'border-l-check-dot bg-selected'
-                          : 'border-l-ink bg-selected'
+                          ? 'bg-card border-edge border-l-[3px] border-l-check-dot shadow-xs ring-1 ring-ink/10'
+                          : 'bg-card border-edge border-l-[3px] border-l-ink shadow-xs ring-1 ring-ink/10'
                         : isAssistant
-                          ? 'border-l-check-dot bg-paper hover:bg-surface'
-                          : 'border-l-transparent bg-paper hover:bg-surface'
+                          ? 'bg-card/65 hover:bg-card border-rule border-l-2 border-l-check-dot/50'
+                          : 'bg-card/55 hover:bg-card border-rule'
                     }`}
                   >
-                    {/* Gdzie + Autor + Flag (Trop status dot + unboxed metadata) */}
+                    {/* Gdzie + Autor + Flag */}
                     <div className="flex items-start justify-between gap-2">
                       <button
                         type="button"
@@ -606,7 +789,7 @@ export function InspectorPanel({
                             className={`trop-dot ${isAssistant ? 'bg-check-dot' : 'bg-neutral-dot'}`}
                             aria-hidden="true"
                           />
-                          <span className="font-medium text-ink group-enabled:group-hover:underline">
+                          <span className="font-medium text-heading group-enabled:group-hover:underline">
                             {change.locationLabel}
                           </span>
                           <span aria-hidden="true">·</span>
@@ -616,7 +799,7 @@ export function InspectorPanel({
                           {change.needsVerification && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ui bg-check-soft text-check font-medium">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ui bg-check-soft text-check border border-check-strong/70 font-medium">
                                 <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
                                 do sprawdzenia
                               </span>
@@ -638,14 +821,14 @@ export function InspectorPanel({
                     </div>
 
                     {/* Co (Diff preview) */}
-                    <div className="mt-2 space-y-1 text-label doc-prose leading-relaxed">
+                    <div className="mt-1.5 space-y-1 text-label doc-prose leading-[1.5]">
                       {change.oldText && (
-                        <p className="text-danger bg-danger-soft px-2 py-1 rounded-ui line-through">
+                        <p className={`text-danger px-2 py-0.5 rounded-ui line-through ${isSelected ? 'bg-danger-soft' : 'bg-danger-soft/75'}`}>
                           {change.oldText}
                         </p>
                       )}
                       {change.newText ? (
-                        <p className="text-confirm bg-confirm-soft px-2 py-1 rounded-ui">
+                        <p className={`text-confirm px-2 py-0.5 rounded-ui ${isSelected ? 'bg-confirm-soft' : 'bg-confirm-soft/75'}`}>
                           {change.kind === 'insert_paragraph' && (
                             <span className="font-sans text-meta font-medium text-confirm mr-1.5">
                               Nowy akapit:
@@ -662,14 +845,14 @@ export function InspectorPanel({
 
                     {/* Dlaczego + podstawa prawna */}
                     {change.reason && (
-                      <p className="mt-2 text-label text-muted leading-relaxed">
+                      <p className="mt-1.5 text-meta text-muted leading-relaxed">
                         <span className="font-medium text-ink">Dlaczego: </span>
                         {change.reason}
                       </p>
                     )}
 
                     {(change.legalBasis.length > 0 || change.detectedCitations.length > 0) && (
-                      <p className="mt-1.5 text-meta text-check font-mono break-words leading-relaxed">
+                      <p className="mt-1 text-meta text-check font-mono break-words leading-relaxed">
                         Podstawa:{' '}
                         {Array.from(
                           new Set([...change.legalBasis, ...change.detectedCitations])
@@ -678,7 +861,7 @@ export function InspectorPanel({
                     )}
 
                     {change.verifications && change.verifications.length > 0 && (
-                      <div className="mt-1.5 space-y-1">
+                      <div className="mt-1 space-y-1">
                         {change.verifications.map((v, idx) => (
                           <p
                             key={`${change.changeId}_v_${idx}`}
@@ -691,18 +874,43 @@ export function InspectorPanel({
                       </div>
                     )}
 
-                    {/* Przyjmij / Odrzuć */}
+                    {/* Przyjmij / Odrzuć — prominent with keyboard hints on active card; calmer but ALWAYS visible on inactive cards */}
                     {change.resolutionMessage ? (
-                      <p className="mt-3 text-label text-danger">{change.resolutionMessage}</p>
-                    ) : (
-                      <div className="mt-3 flex items-center gap-2">
+                      <p className="mt-2 text-meta text-danger">{change.resolutionMessage}</p>
+                    ) : isSelected ? (
+                      <div className="mt-2.5 flex items-center gap-1.5">
                         {isChangeActionAvailable(change, 'accept') && (
                           <button
                             type="button"
                             onClick={() => onAcceptChange(change.changeId)}
                             className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-label font-medium text-confirm bg-confirm-soft hover:bg-confirm-strong border border-confirm-strong rounded-ui transition-colors"
                           >
-                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>Przyjmij</span>
+                            <kbd className="ml-0.5 font-mono text-[10px] opacity-65">A</kbd>
+                          </button>
+                        )}
+                        {isChangeActionAvailable(change, 'reject') && (
+                          <button
+                            type="button"
+                            onClick={() => onRejectChange(change.changeId)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-label font-medium text-danger bg-card hover:bg-danger-soft border border-edge hover:border-danger-strong rounded-ui transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>Odrzuć</span>
+                            <kbd className="ml-0.5 font-mono text-[10px] opacity-65">R</kbd>
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-2 flex items-center gap-2 pt-0.5">
+                        {isChangeActionAvailable(change, 'accept') && (
+                          <button
+                            type="button"
+                            onClick={() => onAcceptChange(change.changeId)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-meta font-medium text-confirm hover:bg-confirm-soft rounded-ui transition-colors"
+                          >
+                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
                             <span>Przyjmij</span>
                           </button>
                         )}
@@ -710,9 +918,9 @@ export function InspectorPanel({
                           <button
                             type="button"
                             onClick={() => onRejectChange(change.changeId)}
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-label font-medium text-danger bg-paper hover:bg-danger-soft border border-edge hover:border-danger-strong rounded-ui transition-colors"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-meta font-medium text-danger hover:bg-danger-soft rounded-ui transition-colors"
                           >
-                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            <X className="w-3 h-3 shrink-0" aria-hidden="true" />
                             <span>Odrzuć</span>
                           </button>
                         )}
@@ -723,26 +931,11 @@ export function InspectorPanel({
               })
             )}
 
-            {lostInternalMarks && lostInternalMarks.length > 0 && onSetCommentInternal && (
-              <div id="lost-internal-marks" role="alert" className="px-4 py-3.5 bg-gap-soft border-b border-gap-strong space-y-2 text-label">
-                <p className="font-medium text-gap flex items-start gap-2">
-                  <span className="trop-dot bg-gap-dot mt-1.5" aria-hidden="true" />
-                  <span>{`Nie znaleziono w pliku komentarzy oznaczonych jako wewnętrzne (liczba: ${lostInternalMarks.length}). Eksport dla drugiej strony jest zablokowany, dopóki nie zdejmiesz starego oznaczenia i nie oznaczysz komentarza jeszcze raz.`}</span>
-                </p>
-                {lostInternalMarks.map((mark) => (
-                  <div key={mark.stableId} className="flex items-center justify-between gap-3">
-                    <span className="text-muted truncate">{`„${mark.preview || '(bez tekstu)'}”`}</span>
-                    <button type="button" onClick={() => onSetCommentInternal(mark.stableId, false)} className="text-ink font-medium hover:underline shrink-0">Zdejmij oznaczenie</button>
-                  </div>
-                ))}
-              </div>
-            )}
-
             {/* Open Comments Summary inside Changes tab */}
             {comments.length > 0 && (
-              <div data-testid="comments-section" className="px-4 py-3.5 bg-surface">
-                <div className="flex items-center justify-between mb-2.5 gap-2">
-                  <span className="text-label font-medium text-heading flex items-center gap-1.5">
+              <div data-testid="comments-section" className="pt-2 space-y-2">
+                <div className="px-1 flex items-center justify-between gap-2">
+                  <span className="text-meta font-medium text-heading flex items-center gap-1.5">
                     <MessageSquare className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
                     <span>
                       {hasTextOrAuthorFilter || scope === 'needs_attention'
@@ -752,19 +945,19 @@ export function InspectorPanel({
                   </span>
                 </div>
                 {visibleComments.length === 0 ? (
-                  <p className="text-meta text-muted py-2">
+                  <p className="text-meta text-muted px-1 py-1">
                     {hasTextOrAuthorFilter
                       ? 'Brak komentarzy pasujących do filtrów.'
                       : 'Brak otwartych komentarzy wymagających sprawdzenia.'}
                   </p>
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     {visibleComments.map((comment) => (
                       <div
                         key={comment.id}
                         data-testid="inspector-comment-card"
                         data-comment-id={comment.id}
-                        className="p-3 bg-card border border-rule rounded-ui text-label space-y-1.5"
+                        className="p-2.5 bg-card border border-rule rounded-lg text-label space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <button
@@ -781,7 +974,7 @@ export function InspectorPanel({
                         <p className={`text-muted leading-relaxed ${comment.resolved ? 'line-through' : ''}`}>
                           {comment.body}
                         </p>
-                        <div className="flex items-center justify-between pt-1 text-meta">
+                        <div className="flex items-center justify-between pt-0.5 text-meta">
                           <span className={comment.needsVerification ? 'text-check font-medium' : 'text-muted'}>
                             {comment.replies.length > 0
                               ? `Odpowiedzi: ${comment.replies.length}`
@@ -823,9 +1016,9 @@ export function InspectorPanel({
 
             {/* Unhandled audit findings inside "Do sprawdzenia" scope */}
             {scope === 'needs_attention' && visibleAttentionAuditFindings.length > 0 && (
-              <div data-testid="attention-audit-section" className="px-4 py-3.5 bg-surface">
-                <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <span className="text-label font-medium text-heading flex items-center gap-1.5">
+              <div data-testid="attention-audit-section" className="pt-2 space-y-2">
+                <div className="px-1 flex items-center justify-between gap-2">
+                  <span className="text-meta font-medium text-heading flex items-center gap-1.5">
                     <Scale className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
                     <span>Uwagi audytu do sprawdzenia ({visibleAttentionAuditFindings.length})</span>
                   </span>
@@ -837,7 +1030,7 @@ export function InspectorPanel({
                     Otwórz audyt
                   </button>
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   {visibleAttentionAuditFindings.map((finding) => {
                     const isGap = Boolean(finding.isAutoNumberedUnchecked) || finding.id.startsWith('def_undef_');
                     const isProblem = !isGap && finding.severity === 'error';
@@ -848,7 +1041,7 @@ export function InspectorPanel({
                         type="button"
                         data-attention-finding-id={finding.id}
                         onClick={() => onJumpToAnchor(finding.anchorId)}
-                        className="w-full text-left p-3 bg-card hover:bg-selected border border-rule rounded-ui text-label space-y-1 transition-colors block"
+                        className="w-full text-left p-2.5 bg-card hover:bg-selected border border-rule rounded-lg text-label space-y-1 transition-colors block"
                       >
                         <div className="flex items-center justify-between gap-2 text-meta">
                           <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -866,49 +1059,54 @@ export function InspectorPanel({
               </div>
             )}
           </div>
+
+          {/* Sticky bottom footer bar for Bulk Assistant Accept (rendered only when eligibleAssistantIds > 0) */}
+          {eligibleAssistantIds.length > 0 && (
+            <div
+              data-testid="bulk-accept-footer"
+              className="shrink-0 px-3 py-2 bg-bar border-t border-rule"
+            >
+              <button
+                type="button"
+                onClick={() => onAcceptAllAi(eligibleAssistantIds)}
+                disabled={isAcceptingAllAi}
+                title="Zmiany oznaczone jako „do sprawdzenia” rozstrzygnij osobno."
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-meta font-medium action-secondary transition-colors whitespace-nowrap"
+              >
+                <CheckCheck className="w-3.5 h-3.5 text-confirm shrink-0" aria-hidden="true" />
+                <span>Przyjmij zmiany Asystenta ({eligibleAssistantIds.length})</span>
+              </button>
+              {assistantChanges.length > eligibleAssistantIds.length && (
+                <p
+                  data-testid="bulk-accept-caption"
+                  className="mt-1 text-center text-[11px] leading-4 text-muted tabular-nums"
+                >
+                  {eligibleAssistantIds.length} z {assistantChanges.length} gotowych ·{' '}
+                  {assistantChanges.length - eligibleAssistantIds.length} wymaga ręcznej decyzji
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {/* TAB 2: AUDYT PRAWNICZY (Deterministyczny, zero AI) */}
       {activeTab === 'audit' && (
         <div role="tabpanel" className="flex-1 flex flex-col overflow-hidden">
-          <div className="shrink-0 px-4 py-3 bg-paper border-b border-rule space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-label text-muted">
-                <span className="font-medium text-ink">Kontrole lokalne</span>
-                <span className="mx-1.5 text-control" aria-hidden="true">
-                  ·
-                </span>
-                <span>deterministyczne</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onRunAudit({ includeOrphanSpaces: auditIncludeOrphanSpaces })}
-                disabled={isAuditing}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium action-secondary transition-colors whitespace-nowrap shrink-0"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>Uruchom audyt</span>
-              </button>
-            </div>
-
-            {/* Category filter chips (Wszystkie full width + 2x2 grid — zero overlap even with 2-3 digit counts) */}
-            <div className="grid grid-cols-2 gap-1 p-1 bg-surface border border-rule rounded-ui">
+          {/* Slim Row 2: All 5 category pills always visible (clean 2-row wrap, zero off-screen clipping) + inline options */}
+          <div className="shrink-0 px-3 py-2 bg-bar border-b border-rule space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1">
               {[
-                { key: 'all', label: 'Wszystkie', count: audit?.summary.total ?? 0, span: true },
-                { key: 'definitions', label: 'Definicje', count: audit?.summary.definitions ?? 0, span: false },
-                { key: 'cross_refs', label: 'Odesłania', count: audit?.summary.crossRefs ?? 0, span: false },
-                { key: 'citations', label: 'Cytowania', count: audit?.summary.citations ?? 0, span: false },
+                { key: 'all', label: 'Wszystkie', count: audit?.summary.total ?? 0 },
+                { key: 'definitions', label: 'Definicje', count: audit?.summary.definitions ?? 0 },
+                { key: 'cross_refs', label: 'Odesłania', count: audit?.summary.crossRefs ?? 0 },
+                { key: 'citations', label: 'Cytowania', count: audit?.summary.citations ?? 0 },
                 {
                   key: 'pre_send',
                   label: 'Przed wysłaniem',
                   count:
                     audit?.summary.preSend ??
                     allAuditFindings.filter((f) => f.category === 'pre_send').length,
-                  span: false,
                 },
               ].map((tab) => (
                 <button
@@ -916,12 +1114,10 @@ export function InspectorPanel({
                   type="button"
                   data-testid={`audit-filter-${tab.key}`}
                   onClick={() => setAuditFilter(tab.key as 'all' | AuditCheckType)}
-                  className={`px-2 py-1 text-meta font-medium rounded-ui transition-colors text-center tabular-nums whitespace-nowrap ${
-                    tab.span ? 'col-span-2' : ''
-                  } ${
+                  className={`px-2 py-0.5 text-[11px] leading-4 font-medium rounded-full border transition-colors tabular-nums whitespace-nowrap ${
                     auditFilter === tab.key
-                      ? 'bg-selected text-ink'
-                      : 'text-muted hover:text-ink hover:bg-selected/60'
+                      ? 'bg-card text-heading border-edge shadow-2xs'
+                      : 'bg-transparent text-muted border-transparent hover:bg-selected/70 hover:text-ink'
                   }`}
                 >
                   {tab.label} ({tab.count})
@@ -929,9 +1125,8 @@ export function InspectorPanel({
               ))}
             </div>
 
-            {/* Audit toggles: attention-only + opt-in orphan NBSP check */}
-            <div className="flex flex-col gap-1.5">
-              <label className="inline-flex items-center gap-1.5 text-meta text-muted cursor-pointer select-none">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={auditOnlyNeedsAttention}
@@ -942,7 +1137,7 @@ export function InspectorPanel({
                 <span>Tylko do sprawdzenia ({attentionAuditAll.length})</span>
               </label>
 
-              <label className="inline-flex items-center gap-1.5 text-meta text-muted cursor-pointer select-none">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={auditIncludeOrphanSpaces}
@@ -959,18 +1154,18 @@ export function InspectorPanel({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-rule">
+          <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2">
             {/* ADR-043 factual cross-reference coverage sentence */}
             {audit?.crossRefSummary &&
               (auditFilter === 'all' || auditFilter === 'cross_refs') && (
-                <div className="px-4 py-2.5 bg-surface border-b border-rule text-meta text-ink leading-relaxed">
+                <div className="px-3 py-2 bg-surface border border-rule rounded-lg text-meta text-ink leading-relaxed">
                   <span className="font-medium text-heading">Odesłania: </span>
                   <span>{audit.crossRefSummary.summarySentence}</span>
                 </div>
               )}
 
             {visibleFindings.length === 0 ? (
-              <div className="px-5 py-10 text-center space-y-2">
+              <div className="px-4 py-10 text-center space-y-2">
                 <Scale className="w-6 h-6 text-confirm mx-auto" aria-hidden="true" />
                 <p className="text-ui font-medium text-heading">Brak wykrytych uwag</p>
                 <p className="text-label text-muted">
@@ -1023,7 +1218,7 @@ export function InspectorPanel({
                     data-audit-finding-id={finding.id}
                     data-audit-category={finding.category}
                     onClick={() => onJumpToAnchor(finding.anchorId)}
-                    className={`w-full text-left px-4 py-3.5 border-l-2 ${accentBorder} bg-paper hover:bg-surface transition-colors block`}
+                    className={`w-full text-left px-3 py-2.5 border border-rule border-l-2 ${accentBorder} rounded-lg bg-card hover:bg-surface transition-colors block`}
                   >
                     <div className="flex items-center justify-between gap-2 text-meta">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -1044,7 +1239,7 @@ export function InspectorPanel({
                     <p className="mt-1 text-label font-medium text-heading leading-snug">
                       {finding.title}
                     </p>
-                    <p className="mt-1 text-label text-muted leading-relaxed whitespace-break-spaces">
+                    <p className="mt-0.5 text-meta text-muted leading-relaxed whitespace-break-spaces">
                       {finding.description}
                     </p>
                     {finding.why && (
@@ -1054,17 +1249,17 @@ export function InspectorPanel({
                       </p>
                     )}
                     {finding.excerpt && (
-                      <p className="mt-1.5 text-meta text-muted doc-prose italic line-clamp-2">
+                      <p className="mt-1 text-meta text-muted doc-prose italic line-clamp-2">
                         {finding.excerpt}
                       </p>
                     )}
                     {finding.verification && finding.verification.checks.length > 0 && (
-                      <p className="mt-1.5 font-mono text-meta text-muted">
+                      <p className="mt-1 font-mono text-meta text-muted">
                         {finding.verification.checks.map(formatCheckBadge).join(' · ')}
                       </p>
                     )}
                     {!finding.verification && finding.needsVerification && (
-                      <p className="mt-1.5 inline-flex items-center gap-1.5 text-meta text-gap font-medium">
+                      <p className="mt-1 inline-flex items-center gap-1.5 text-meta text-gap font-medium">
                         <span className="trop-dot bg-gap-dot" aria-hidden="true" />
                         <span>do sprawdzenia: nic nie sprawdzono</span>
                       </p>

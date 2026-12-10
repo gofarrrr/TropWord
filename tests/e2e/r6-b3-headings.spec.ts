@@ -45,7 +45,8 @@ test('R6 B3 window offers Heading 1/2/3 on a file without heading styles and sav
     }, 'Umowę sporządzono');
     expect(placed).toBe(true);
 
-    // Open Folio's style dropdown and assert all three heading levels are offered.
+    // Open formatting toolbar, then open Folio's style dropdown and assert all three heading levels are offered.
+    await page.getByTestId('toggle-formatting-btn').click();
     const styleTrigger = page.locator('button.folio-style-picker').first();
     await expect(styleTrigger).toBeVisible({ timeout: 10_000 });
     await styleTrigger.click();

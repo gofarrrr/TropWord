@@ -51,7 +51,8 @@ test('R6b-UI1 TopBar shows „Porównaj wersje” button and switches label to �
     isComparing: false,
     onToggleSidebar: noop,
   }));
-  assert.match(idle, />Porównaj wersje</);
+  assert.match(idle, /aria-label="Porównaj wersje"/);
+  assert.match(idle, />Porównaj</);
 
   const running = renderToStaticMarkup(createElement(TopBar, {
     fileName: 'Umowa.docx',

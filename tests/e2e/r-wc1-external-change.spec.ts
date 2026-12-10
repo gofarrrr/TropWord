@@ -39,7 +39,8 @@ test('R-WC1 window shows Polish external-change banner with „Przeładuj z dysk
     fs.writeFileSync(docPath, await withAppendedParagraph(origBytes, addedClause));
 
     // Triggering save in the window detects the external change and shows the banner.
-    await page.getByRole('button', { name: /Zapisz kopię/ }).click();
+    await page.getByTestId('topbar-more-btn').click();
+    await page.getByTestId('menu-save-working-copy').click();
 
     const banner = page.getByTestId('external-change-banner');
     await expect(banner).toBeVisible({ timeout: 15_000 });
@@ -55,7 +56,8 @@ test('R-WC1 window shows Polish external-change banner with „Przeładuj z dysk
     await expect(page.getByTestId('folio-view')).toContainText(addedClause, { timeout: 30_000 });
 
     // Saves work again after reload.
-    await page.getByRole('button', { name: /Zapisz kopię/ }).click();
+    await page.getByTestId('topbar-more-btn').click();
+    await page.getByTestId('menu-save-working-copy').click();
     await expect(page.getByText(/Zapisano kopię roboczą: umowa-lo\.asystent\.docx/)).toBeVisible({ timeout: 15_000 });
   } finally {
     await hub.stop();

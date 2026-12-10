@@ -10,30 +10,31 @@
   --canvas: #ffffff;
   --paper: #ffffff;
   --card: #ffffff;
-  --chrome: #f7f7f7;
-  --g1: #f7f7f7;
-  --g2: #f0f0f0;
-  --g3: #e6e6e6;
+  --chrome: #f4f3f1;
+  --bar-bg: #fbfbfa;
+  --g1: #f5f4f2;
+  --g2: #ecebe8;
+  --g3: #e2e0dc;
   --radius: 6px;
   --surface: var(--g1);
   --hover: var(--g1);
   --selected: var(--g2);
   --selected-hover: var(--g3);
-  --text: #242424;
-  --heading: #242424;
-  --secondary: #5d5d5d;
-  --decorative: #767676;
-  --separator: var(--g3);
-  --border: #cfcfcf;
+  --text: #1f1f1e;
+  --heading: #18181b;
+  --secondary: #5c5b57;
+  --decorative: #7a7974;
+  --separator: rgb(0 0 0 / 7%);
+  --border: rgb(0 0 0 / 13%);
   --link: #1d4ed8;
-  --primary: #242424;
+  --primary: #18181b;
   --on-primary: #ffffff;
-  --primary-hover: #0d0d0d;
-  --focus: #242424;
-  --tooltip: #242424;
+  --primary-hover: #09090b;
+  --focus: #18181b;
+  --tooltip: #18181b;
   --on-tooltip: #ffffff;
-  --scrim: rgb(0 0 0 / 45%);
-  --dialog-shadow: 0 4px 16px rgb(0 0 0 / 20%);
+  --scrim: rgb(0 0 0 / 42%);
+  --dialog-shadow: 0 8px 30px rgb(0 0 0 / 14%), 0 1px 3px rgb(0 0 0 / 8%);
 
   --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --reading: "Rubik", system-ui, sans-serif;
@@ -54,9 +55,9 @@
   --unc-bg: #feefef;
   --gap-bg: #f3f2fe;
   --cli-bg: var(--g2);
-  --ok-bg2: #eaf7ee;
+  --ok-bg2: #d6eedc;
   --chk-bg2: #dce9fa;
-  --unc-bg2: #fce6e8;
+  --unc-bg2: #fadadd;
   --gap-bg2: #e8e5fc;
   --cli-bg2: var(--g3);
 }
@@ -64,32 +65,33 @@
 @media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --canvas: #161616;
-    --paper: #161616;
-    --card: #1e1e1e;
-    --chrome: #1e1e1e;
-    --g1: #1e1e1e;
-    --g2: #2a2a2a;
-    --g3: #333333;
+    --canvas: #141413;
+    --paper: #191918;
+    --card: #1f1f1d;
+    --chrome: #141413;
+    --bar-bg: #191918;
+    --g1: #1e1e1c;
+    --g2: #282826;
+    --g3: #333330;
     --surface: var(--g1);
     --hover: var(--g1);
     --selected: var(--g2);
     --selected-hover: var(--g3);
-    --text: #ededed;
-    --heading: #ededed;
-    --secondary: #a6a6a6;
-    --decorative: #989898;
-    --separator: var(--g3);
-    --border: #555555;
+    --text: #ededeb;
+    --heading: #f5f5f4;
+    --secondary: #a3a29c;
+    --decorative: #8e8d87;
+    --separator: rgb(255 255 255 / 8%);
+    --border: rgb(255 255 255 / 14%);
     --link: #93b4ff;
-    --primary: #f3f3f3;
-    --on-primary: #161616;
-    --primary-hover: #d7d7d7;
+    --primary: #f3f3f1;
+    --on-primary: #141413;
+    --primary-hover: #dfdfd9;
     --focus: #eeeeee;
-    --tooltip: #242424;
-    --on-tooltip: #ffffff;
+    --tooltip: #262624;
+    --on-tooltip: #f5f5f4;
     --scrim: rgb(0 0 0 / 68%);
-    --dialog-shadow: 0 8px 32px rgb(0 0 0 / 55%);
+    --dialog-shadow: 0 12px 36px rgb(0 0 0 / 55%);
 
     --s-chk: #89b4ea;
     --s-ok: #4cc477;
@@ -116,32 +118,33 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #161616;
-  --paper: #161616;
-  --card: #1e1e1e;
-  --chrome: #1e1e1e;
-  --g1: #1e1e1e;
-  --g2: #2a2a2a;
-  --g3: #333333;
+  --canvas: #141413;
+  --paper: #191918;
+  --card: #1f1f1d;
+  --chrome: #141413;
+  --bar-bg: #191918;
+  --g1: #1e1e1c;
+  --g2: #282826;
+  --g3: #333330;
   --surface: var(--g1);
   --hover: var(--g1);
   --selected: var(--g2);
   --selected-hover: var(--g3);
-  --text: #ededed;
-  --heading: #ededed;
-  --secondary: #a6a6a6;
-  --decorative: #989898;
-  --separator: var(--g3);
-  --border: #555555;
+  --text: #ededeb;
+  --heading: #f5f5f4;
+  --secondary: #a3a29c;
+  --decorative: #8e8d87;
+  --separator: rgb(255 255 255 / 8%);
+  --border: rgb(255 255 255 / 14%);
   --link: #93b4ff;
-  --primary: #f3f3f3;
-  --on-primary: #161616;
-  --primary-hover: #d7d7d7;
+  --primary: #f3f3f1;
+  --on-primary: #141413;
+  --primary-hover: #dfdfd9;
   --focus: #eeeeee;
-  --tooltip: #242424;
-  --on-tooltip: #ffffff;
+  --tooltip: #262624;
+  --on-tooltip: #f5f5f4;
   --scrim: rgb(0 0 0 / 68%);
-  --dialog-shadow: 0 8px 32px rgb(0 0 0 / 55%);
+  --dialog-shadow: 0 12px 36px rgb(0 0 0 / 55%);
 
   --s-chk: #89b4ea;
   --s-ok: #4cc477;
@@ -172,25 +175,26 @@
     --canvas: #ffffff;
     --paper: #ffffff;
     --card: #ffffff;
-    --chrome: #f7f7f7;
-    --g1: #f7f7f7;
-    --g2: #f0f0f0;
-    --g3: #e6e6e6;
+    --chrome: #f4f3f1;
+    --bar-bg: #ffffff;
+    --g1: #f5f4f2;
+    --g2: #ecebe8;
+    --g3: #e2e0dc;
     --surface: var(--g1);
     --hover: var(--g1);
     --selected: var(--g2);
     --selected-hover: var(--g3);
-    --text: #242424;
-    --heading: #242424;
-    --secondary: #5d5d5d;
-    --decorative: #767676;
-    --separator: var(--g3);
+    --text: #1f1f1e;
+    --heading: #18181b;
+    --secondary: #5c5b57;
+    --decorative: #7a7974;
+    --separator: #e6e6e6;
     --border: #cfcfcf;
     --link: #1d4ed8;
-    --primary: #242424;
+    --primary: #18181b;
     --on-primary: #ffffff;
-    --primary-hover: #0d0d0d;
-    --focus: #242424;
+    --primary-hover: #09090b;
+    --focus: #18181b;
   }
 }
 
@@ -215,6 +219,7 @@
   /* Surface & structural tokens */
   --color-canvas: var(--canvas);
   --color-paper: var(--paper);
+  --color-bar: var(--bar-bg);
   --color-card: var(--card);
   --color-chrome: var(--chrome);
   --color-surface: var(--surface);
@@ -307,7 +312,7 @@
   .action-secondary {
     border: 1px solid var(--border);
     border-radius: var(--radius-ui);
-    background-color: var(--paper);
+    background-color: var(--card);
     color: var(--text);
 
     &:enabled:hover {
@@ -317,6 +322,23 @@
     &:disabled {
       background-color: var(--surface);
       color: var(--secondary);
+    }
+  }
+
+  .action-ghost {
+    border: 1px solid transparent;
+    border-radius: var(--radius-ui);
+    background-color: transparent;
+    color: var(--secondary);
+
+    &:enabled:hover {
+      background-color: var(--selected);
+      color: var(--heading);
+    }
+
+    &[aria-pressed="true"] {
+      background-color: var(--selected);
+      color: var(--heading);
     }
   }
 
@@ -352,7 +374,7 @@
  * so the real document stays untouched in both light and dark mode.
  */
 .lexdocx-folio .folio-root {
-  --background: var(--paper);
+  --background: var(--bar-bg);
   --foreground: var(--text);
   --muted: var(--surface);
   --muted-foreground: var(--secondary);
@@ -362,7 +384,7 @@
   --input: var(--border);
   --ring: var(--focus);
 
-  --doc-page: var(--paper);
+  --doc-page: var(--bar-bg);
   --doc-bg: var(--chrome);
   --doc-bg-subtle: var(--surface);
   --doc-bg-muted: var(--surface);
@@ -392,14 +414,36 @@
   min-width: 0;
 }
 
-/* Folio toolbar chrome: Trop bar surface, hairline separator, compact sizing so all tools stay visible at 1280px */
+/* Step 1 (§4.2 Option 1): Collapse Folio's formatting toolbar cleanly to 0px while keeping comments toggle mounted */
+.lexdocx-folio[data-formatting-open="false"] div:has(> [data-folio-toolbar="true"]),
+.lexdocx-folio[data-formatting-open="false"] [data-folio-toolbar="true"] {
+  height: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Decision 2: decisions live only in the TropWord Inspector; hide Folio's own accept/reject, bullet & change steppers */
+.lexdocx-folio [aria-label="Przyjmij zmianę"],
+.lexdocx-folio [aria-label="Odrzuć zmianę"],
+.lexdocx-folio [aria-label="Lista punktowana"],
+.lexdocx-folio [aria-label="Poprzednia zmiana"],
+.lexdocx-folio [aria-label="Następna zmiana"] {
+  display: none !important;
+}
+
+/* Folio toolbar chrome: recessed bar surface, hairline separator, compact sizing so all tools stay visible at 1280px */
 .lexdocx-folio [role="toolbar"] {
-  background-color: var(--paper);
+  background-color: var(--bar-bg);
   color: var(--text);
   border-bottom: 1px solid var(--separator);
-  min-height: 40px;
+  min-height: 38px;
   height: auto;
-  padding: 4px 6px;
+  padding: 3px 6px;
   gap: 2px;
   font-size: 12px;
   line-height: 18px;
@@ -453,25 +497,41 @@
   min-width: 0;
 }
 
+.lexdocx-folio .layout-pages {
+  padding-bottom: 56px;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Keep the rendered .docx document page untouched in both light and dark mode */
 .lexdocx-folio .layout-page {
   --doc-canvas: #ffffff;
   --doc-canvas-text: #000000;
   --doc-page: #ffffff;
-  --doc-bg: #f7f7f7;
+  --doc-bg: #f4f3f1;
   --doc-text: #000000;
   --doc-text-muted: #5d5d5d;
   --doc-text-subtle: #767676;
   --doc-border: #cfcfcf;
   --doc-link: #1d4ed8;
   color-scheme: light;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 8%), 0 2px 10px rgb(0 0 0 / 6%);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 6px 24px rgb(0 0 0 / 6%);
 }
 
 @media screen and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .lexdocx-folio .layout-page {
-    box-shadow: 0 2px 14px rgb(0 0 0 / 45%);
+    box-shadow: 0 2px 18px rgb(0 0 0 / 50%);
   }
+}
+
+:root[data-theme="dark"] .lexdocx-folio .layout-page {
+  box-shadow: 0 2px 18px rgb(0 0 0 / 50%);
 }
 
 .doc-prose {

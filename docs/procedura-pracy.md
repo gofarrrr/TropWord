@@ -4,7 +4,7 @@
 
 > **Dokument żywy.** Opisuje to, co program robi naprawdę dziś. Każda zmiana w projekcie, która zmienia sposób pracy (nowy przycisk, nowy plik wynikowy, nowa blokada, nowa runda z listy „Czego jeszcze nie ma”), musi w tym samym commicie poprawić tę ściągę. Zasada jest zapisana w `AGENTS.md`.
 >
-> Ostatnia aktualizacja: 2026-12-10 (publikacja open-source pod nazwą **TropWord** na licencji Apache-2.0 — dawna nazwa robocza *LexDocx*, bez zmian w kontrakcie plików; stan po rundach R-WC1–R-WC6, R-UX1/R-UX2, R-PDF-F, R-AUD-PL, R6 B3, R6 podgląd `.redline.docx` oraz poprawkach QA: przypięte potwierdzenie „Zapisz mimo to” w stopce eksportu PDF i automatyczne zwijanie prawego panelu przy kolumnie komentarzy).
+> Ostatnia aktualizacja: 2026-12-10 (publikacja open-source pod nazwą **TropWord** na licencji Apache-2.0 — dawna nazwa robocza *LexDocx*, bez zmian w kontrakcie plików; stan po rundach R-WC1–R-WC6, R-UX1–R-UX3 Agent-First UX redesign z 48-pikselowym górnym paskiem, zwijanym domyślnie konspektem i paskiem formatowania, pigułką kanwy `💬 / 👁 / 100%`, 2-wierszowym panelem zmian ze szufladą filtrów `/` oraz paletą poleceń `⌘K`, R-PDF-F, R-AUD-PL, R6 B3, R6 podgląd `.redline.docx`).
 
 ## Zanim zaczniesz: jedna sprawa, jeden folder, numerowane wersje
 
@@ -57,18 +57,24 @@
 
 ## Szybka recenzja w panelu zmian
 
-- **Auto-przeskok po decyzji**: w prawym panelu opcja **„Po decyzji przejdź do następnej”** jest domyślnie włączona (zapamiętywana lokalnie w przeglądarce). Po kliknięciu „Przyjmij” albo „Odrzuć” program od razu zaznacza i przewija okno dokumentu oraz panel do kolejnej otwartej zmiany w kolejności dokumentu. Gdy nie zostanie już żadna otwarta zmiana, panel pokazuje pusty stan.
-- **Skróty klawiaturowe recenzji** (działają wyłącznie wtedy, gdy kursor jest poza treścią dokumentu i polami tekstowymi — nie przeszkadzają w pisaniu ani w polskich znakach z `Alt`, a decyzje przechodzą przez te same zabezpieczenia i odmowy co przyciski):
+- **Spokojny widok recenzji domyślnie:** lewy **Konspekt** (`≡` / `⌘\`) i pasek formatowania (`Aa Formatuj` / `⌘⌥R`) startują zwinięte, dzięki czemu kartka umowy i karty zmian mają więcej miejsca; komentarze na marginesie (`💬 N`), podgląd bez znaczników (`👁`) i powiększenie (`100%`) są pod ręką w pływającej pigułce w rogu dokumentu.
+- **Auto-przeskok po decyzji**: w menu **`⋯`** prawego panelu opcja **„Po decyzji przejdź do następnej”** jest domyślnie włączona (zapamiętywana lokalnie w przeglądarce). Po kliknięciu „Przyjmij” albo „Odrzuć” program od razu zaznacza i przewija okno dokumentu oraz panel do kolejnej otwartej zmiany w kolejności dokumentu. Gdy nie zostanie już żadna otwarta zmiana, panel pokazuje pusty stan.
+- **Skróty klawiaturowe i paleta poleceń** (skróty jednoliterowe działają wyłącznie wtedy, gdy kursor jest poza treścią dokumentu i polami tekstowymi — nie przeszkadzają w pisaniu ani w polskich znakach z `Alt`, a decyzje przechodzą przez te same zabezpieczenia i odmowy co przyciski):
   - `J` — następna zmiana,
   - `K` — poprzednia zmiana,
   - `A` — przyjmij zaznaczoną zmianę,
   - `R` — odrzuć zaznaczoną zmianę,
-  - `?` — otwiera lub zamyka krótką ściągę skrótów (można też kliknąć ikonę `?` w nagłówku panelu),
-  - `Esc` — zamyka otwarte okno.
-- **Wyszukiwanie i filtry w panelu**:
+  - `/` — otwórz szufladę wyszukiwania i filtrów w prawym panelu,
+  - `⌘K` / `Ctrl+K` — otwórz **Paletę poleceń** (szybki dostęp do przełączania dokumentu, trybu pracy, formatowania, konspektu, audytu, porównania, zapisu kopii, eksportu i MCP),
+  - `⌘⌥R` / `Ctrl+Alt+R` — pokaż lub ukryj pasek formatowania,
+  - `⌘\` / `Ctrl+\` — pokaż lub ukryj konspekt,
+  - `⌘S` / `Ctrl+S` — zapisz kopię roboczą `X.asystent.docx`,
+  - `?` — otwiera lub zamyka krótką ściągę skrótów (dostępna także w menu `⋯`),
+  - `Esc` — zamyka otwarte okno, menu lub szufladę filtrów.
+- **Wyszukiwanie i filtry w panelu (`🔍` lub `/`):**
   - pole **„Szukaj w zmianach i komentarzach…”** przeszukuje treść zmian, uzasadnień, cytowań oraz komentarzy i odpowiedzi;
-  - lista **„Wszyscy autorzy”** filtruje zmiany i komentarze do wybranego autora;
-  - zakładka zakresu **„Do sprawdzenia”** skupia w jednym miejscu pozycje wymagające uwagi prawnika: otwarte propozycje Asystenta (oraz zmiany z otwartą flagą weryfikacji), otwarte komentarze Asystenta/do sprawdzenia oraz nierozstrzygnięte uwagi audytu prawniczego (ten sam filtr „Tylko do sprawdzenia” działa również w zakładce „Audyt prawniczy”).
+  - lista **„Wszyscy autorzy”** filtruje zmiany i komentarze do wybranego autora (szufladę można zwinąć z zachowaniem aktywnego filtra — sygnalizuje go niebieska kropka na ikonie `🔍`);
+  - zakładka zakresu **„Uwaga”** (*Do sprawdzenia*) skupia w jednym miejscu pozycje wymagające uwagi prawnika: otwarte propozycje Asystenta (oraz zmiany z otwartą flagą weryfikacji), otwarte komentarze Asystenta/do sprawdzenia oraz nierozstrzygnięte uwagi audytu prawniczego (ten sam filtr „Tylko do sprawdzenia” działa również w zakładce „Audyt”).
 
 ## Kontrola przed wysłaniem (zakładka „Audyt prawniczy”)
 

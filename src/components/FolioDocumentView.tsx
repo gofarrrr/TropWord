@@ -35,8 +35,8 @@
  * - D3c: on a conflict the lawyer's unsaved paragraph edits are shown next to the hub's new version; one click installs
  *   the new version and types the edits of paragraphs it did not change; the rest stays listed for retyping.
  */
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { Eye, EyeOff, MessageSquare, X } from 'lucide-react';
 import { IntlProvider } from 'use-intl';
 import { TextSelection } from 'prosemirror-state';
 import { DocxEditor, type DocxEditorRef } from '@stll/folio-react';
@@ -49,7 +49,12 @@ import { CONFLICT_EDITS_TITLE, CONFLICT_LEFTOVER_MESSAGE, conflictEdits, docxPar
 import { docxDirtyParagraphs } from './dirty-paragraphs';
 import { heldTexts, replayHeld, targetOf, withUnplaced, type HeldInput, type HeldItem, type ReplayIo, type ReplayView } from './held-replay';
 
+import type { FolioSyncBannerState } from './TopBar';
+export type { FolioSyncBannerState };
+
 export { AUTOSAVE_IDLE_MS } from './folio-sync';
+
+const ZOOM_PRESETS = [0.85, 1, 1.15, 1.25] as const;
 
 export interface FolioDocumentViewHandle {
   scrollToParaId(paraId: string): boolean;
@@ -68,11 +73,16 @@ interface Props {
   docId: string;
   mode?: WorkMode;
   lawyerAuthor: string;
+  outlineOpen?: boolean;
+  formattingOpen?: boolean;
+  commentCount?: number;
   onNotice(message: string, kind?: 'info' | 'error'): void;
   /** R3h: the window's input choke point is listening (the app's connecting-screen counter can stop). */
   onInputGuard?(): void;
   /** Reports when Folio's comments sidebar opens/switches surface ('drawer' | 'column') or closes (null). */
   onCommentsSidebarSurfaceChange?(surface: 'drawer' | 'column' | null): void;
+  /** Lifts live sync status up to the unified TopBar status slot. */
+  onSyncStatusChange?(state: FolioSyncBannerState | null): void;
 }
 
 /** The part of folio's ProseMirror view the window uses (the document is immutable: a new object on every change). */
@@ -301,18 +311,34 @@ const sameDoc = (a: unknown, b: unknown) => a === b || (!!a && !!b && (a as PmNo
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(function FolioDocumentView(
-  { docId, mode = 'review', lawyerAuthor, onNotice, onInputGuard, onCommentsSidebarSurfaceChange },
+  {
+    docId,
+    mode = 'review',
+    lawyerAuthor,
+    outlineOpen = false,
+    formattingOpen = false,
+    commentCount = 0,
+    onNotice,
+    onInputGuard,
+    onCommentsSidebarSurfaceChange,
+    onSyncStatusChange,
+  },
   handle,
 ) {
   const editorRef = useRef<DocxEditorRef>(null);
   const pmView = useRef<PmView | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
+  const zoomMenuRef = useRef<HTMLDivElement>(null);
   /** Input is refused from the start (initial fetch) until the editor is attached, and while hub bytes load. */
   const inputBlocked = useRef(true);
   const [caretMoved, setCaretMoved] = useState(false);
   const [readOnlyTouched, setReadOnlyTouched] = useState(false);
-  const [noteDismissed, setNoteDismissed] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [commentsSidebarOpen, setCommentsSidebarOpen] = useState(false);
+  const [markupView, setMarkupView] = useState<'all-markup' | 'final'>('all-markup');
+  const [zoom, setZoom] = useState(1);
+  const manualZoomRef = useRef(false);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   /** R3g: a document switch is in progress (input refused, counted, reported by whoever ends the switch). */
   const frozen = useRef(false);
   const [switching, setSwitching] = useState(false);
@@ -327,8 +353,121 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
   onInputGuardRef.current = onInputGuard;
   const onCommentsSurfaceRef = useRef(onCommentsSidebarSurfaceChange);
   onCommentsSurfaceRef.current = onCommentsSidebarSurfaceChange;
+  const onSyncStatusChangeRef = useRef(onSyncStatusChange);
+  onSyncStatusChangeRef.current = onSyncStatusChange;
   const noticeRef = useRef(onNotice);
   noticeRef.current = onNotice;
+
+  // Lift live sync status up to TopBar once initial document bytes are mounted.
+  useEffect(() => {
+    if (!initial) {
+      onSyncStatusChangeRef.current?.(null);
+      return;
+    }
+    onSyncStatusChangeRef.current?.({
+      status: view.status,
+      holding: Boolean(view.holding),
+      installing,
+      switching,
+    });
+  }, [initial, view.status, view.holding, installing, switching]);
+
+  useEffect(() => () => {
+    onSyncStatusChangeRef.current?.(null);
+  }, []);
+
+  // Keep collapsed Folio toolbar non-focusable (`inert` + `aria-hidden`) while preserving DOM mount for comments proxy.
+  useEffect(() => {
+    if (!initial) return;
+    const applyToolbarSemantics = () => {
+      const toolbar = wrapper.current?.querySelector<HTMLElement>('[data-folio-toolbar="true"]');
+      const target = toolbar?.parentElement ?? toolbar;
+      if (!target) return;
+      target.setAttribute('aria-hidden', formattingOpen ? 'false' : 'true');
+      target.inert = !formattingOpen;
+    };
+    applyToolbarSemantics();
+    const frame = window.requestAnimationFrame(applyToolbarSemantics);
+    return () => window.cancelAnimationFrame(frame);
+  }, [formattingOpen, initial]);
+
+  useEffect(() => {
+    if (!zoomMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (zoomMenuRef.current && !zoomMenuRef.current.contains(event.target as Node)) {
+        setZoomMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setZoomMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [zoomMenuOpen]);
+
+  const handleToggleFolioComments = () => {
+    const root = wrapper.current;
+    if (!root) return;
+    const toolbar = root.querySelector<HTMLElement>('[data-folio-toolbar="true"]');
+    const target = toolbar?.parentElement ?? toolbar;
+    const btn = root.querySelector<HTMLButtonElement>('[data-testid="toolbar-comments-toggle"]');
+    if (!btn) return;
+    const wasInert = Boolean(target?.inert);
+    if (target && wasInert) target.inert = false;
+    btn.click();
+    if (target && wasInert) target.inert = true;
+  };
+
+  const computeAutoFitZoom = useCallback((): number => {
+    const root = wrapper.current;
+    if (!root) return 1;
+    const width = root.clientWidth;
+    if (width <= 0) return 1;
+    const outlineWidth = outlineOpen ? 220 : 0;
+    const commentsWidth = commentsSidebarOpen ? 288 : 0;
+    const available = width - outlineWidth - commentsWidth;
+    if (available >= 836) return 1;
+    const raw = (available - 36) / 794;
+    return Math.max(0.7, Math.min(1, Math.floor(raw * 20) / 20));
+  }, [outlineOpen, commentsSidebarOpen]);
+
+  const applyAutoFitZoom = useCallback(() => {
+    if (manualZoomRef.current || !editorRef.current) return;
+    const targetZoom = computeAutoFitZoom();
+    const current = editorRef.current.getZoom();
+    if (typeof current === 'number' && Math.abs(current - targetZoom) < 0.01) {
+      setZoom(targetZoom);
+      return;
+    }
+    editorRef.current.setZoom(targetZoom);
+    const actual = editorRef.current.getZoom();
+    setZoom(typeof actual === 'number' && Number.isFinite(actual) ? actual : targetZoom);
+  }, [computeAutoFitZoom]);
+
+  useEffect(() => {
+    if (!initial) return;
+    applyAutoFitZoom();
+    const root = wrapper.current;
+    if (!root || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => applyAutoFitZoom());
+    ro.observe(root);
+    return () => ro.disconnect();
+  }, [initial, applyAutoFitZoom]);
+
+  const handleSelectZoom = (nextZoom: number) => {
+    manualZoomRef.current = true;
+    editorRef.current?.setZoom(nextZoom);
+    const actual = editorRef.current?.getZoom();
+    setZoom(typeof actual === 'number' && Number.isFinite(actual) ? actual : nextZoom);
+    setZoomMenuOpen(false);
+  };
 
   useEffect(() => {
     const root = wrapper.current;
@@ -344,6 +483,7 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
       const next = readSurface();
       if (next !== last) {
         last = next;
+        setCommentsSidebarOpen(next !== null);
         onCommentsSurfaceRef.current?.(next);
       }
     };
@@ -359,6 +499,7 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
       observer.disconnect();
       if (last !== null) {
         last = null;
+        setCommentsSidebarOpen(false);
         onCommentsSurfaceRef.current?.(null);
       }
     };
@@ -607,10 +748,17 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
       const key = event instanceof KeyboardEvent ? event.key : '';
       if (event.type === 'keyup') keyCounted = false;
       const composing = event instanceof KeyboardEvent && (event.isComposing || key === 'Process');
-      const copy = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && key.toLowerCase() === 'c';
+      const isAppShortcut = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && (
+        key.toLowerCase() === 'c'
+        || key.toLowerCase() === 'k'
+        || key.toLowerCase() === 's'
+        || key === '\\'
+        || event.code === 'Backslash'
+        || (event.altKey && (key.toLowerCase() === 'r' || event.code === 'KeyR'))
+      );
       let edit = false;
       if (event.type === 'keydown') {
-        edit = !composing && !copy && (key.length === 1 || key === 'Enter' || key === 'Backspace' || key === 'Delete' || key === 'Tab');
+        edit = !composing && !isAppShortcut && (key.length === 1 || key === 'Enter' || key === 'Backspace' || key === 'Delete' || key === 'Tab');
         keyCounted = edit;
       } else if (event.type === 'beforeinput') {
         const input = event as InputEvent;
@@ -831,20 +979,17 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
   if (!initial) return <div className="flex-1 min-w-0 p-6 text-label text-muted" data-testid="folio-initial-load">Wczytywanie dokumentu z Hubu… (w tym czasie okno nie przyjmuje wpisywania)</div>;
 
   const { status, conflict } = view;
-  const statusDotClass = switching || view.holding || installing || status === 'saving' || status === 'dirty'
-    ? 'bg-check-dot'
-    : status === 'failed'
-      ? 'bg-danger-dot'
-      : 'bg-confirm-dot';
-  const showNote = !noteDismissed || readOnlyTouched;
+  const zoomPercent = Math.round(zoom * 100);
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden" data-testid="folio-view" data-doc-id={docId} data-work-mode={mode} data-save-status={status} data-doc-revision={view.revision}>
       {conflict && (
-        <div role="alert" data-testid="folio-conflict" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-wrap items-center gap-3">
-          <span className="min-w-0">{conflict.reason}</span>
-          <button type="button" className="underline font-medium" onClick={() => void downloadMine()}>Pobierz moją wersję (.docx)</button>
-          <button type="button" className="underline font-medium" onClick={() => void sync.reloadFromHub()}>Wczytaj wersję z Hubu</button>
+        <div role="alert" data-testid="folio-conflict" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-wrap items-center gap-2.5">
+          <span className="min-w-0 flex-1">{conflict.reason}</span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong transition-colors" onClick={() => void downloadMine()}>Pobierz moją wersję (.docx)</button>
+            <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong transition-colors" onClick={() => void sync.reloadFromHub()}>Wczytaj wersję z Hubu</button>
+          </div>
         </div>
       )}
       {edits && edits.list.length > 0 && (
@@ -852,11 +997,11 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
           <div className="flex flex-wrap items-center gap-3">
             <span className="min-w-0">{edits.moved === null ? CONFLICT_EDITS_TITLE(edits.list.length) : `Przeniesiono poprawki: ${edits.moved}. ${CONFLICT_LEFTOVER_MESSAGE}`}</span>
             {edits.moved === null && edits.list.some((edit) => edit.movable) && (
-              <button type="button" className="underline font-medium text-ink" onClick={() => void moveEdits()}>
+              <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium action-secondary transition-colors" onClick={() => void moveEdits()}>
                 {`Przenieś moje poprawki do nowej wersji (${edits.list.filter((edit) => edit.movable).length})`}
               </button>
             )}
-            {edits.moved !== null && <button type="button" className="underline font-medium text-ink" onClick={() => setEdits(null)}>Zamknij</button>}
+            {edits.moved !== null && <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium action-secondary transition-colors" onClick={() => setEdits(null)}>Zamknij</button>}
           </div>
           <table className="w-full table-fixed border-collapse">
             <thead>
@@ -873,73 +1018,59 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
           </table>
         </div>
       )}
-      <div className="shrink-0 px-3 sm:px-4 py-1.5 bg-paper border-b border-rule text-meta text-muted flex items-center justify-between gap-2 min-w-0" aria-live="polite" data-testid="folio-save-status">
-        <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap overflow-hidden">
-          <span className="inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap text-ink">
-            <span className={`trop-dot ${statusDotClass}`} aria-hidden="true" />
-            <span>
-              {switching
-                ? 'Przełączanie dokumentu… (w tym czasie okno nie przyjmuje wpisywania)'
-                : view.holding
-                ? HOLDING_MESSAGE
-                : installing
-                ? 'Wczytywanie zmian Asystenta… (w tym czasie okno nie przyjmuje wpisywania)'
-                : status === 'saving' ? 'Zapisywanie poprawek w Hubie…'
-                : status === 'failed' ? 'Nie zapisano poprawek w Hubie (Hub nie odpowiedział albo zwrócił błąd). Treść jest w oknie; ponawiam zapis…'
-                : status === 'dirty' ? 'Niezapisane poprawki' : 'Poprawki zapisane w Hubie'}
-            </span>
-          </span>
-          {showNote && (
-            <>
-              <span className="text-control shrink-0" aria-hidden="true">·</span>
-              <span className="min-w-0 truncate" title={`${READ_ONLY_HINT} ${BULLET_HINT}`}>
-                <span className={readOnlyTouched ? 'text-danger font-medium' : ''} data-testid="folio-header-hint">{READ_ONLY_HINT}</span>
-                {' '}
-                <span data-testid="folio-bullet-hint">{BULLET_HINT}</span>
-              </span>
-            </>
-          )}
-        </div>
-        {showNote && !readOnlyTouched && (
+      {readOnlyTouched && (
+        <div role="alert" data-testid="folio-header-hint" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex items-center justify-between gap-3">
+          <span className="min-w-0 font-medium">{READ_ONLY_HINT}</span>
           <button
             type="button"
-            onClick={() => setNoteDismissed(true)}
-            aria-label="Ukryj wskazówkę edycji"
-            title="Ukryj wskazówkę edycji"
-            className="p-0.5 text-muted hover:text-ink hover:bg-selected rounded-ui shrink-0 transition-colors"
+            onClick={() => setReadOnlyTouched(false)}
+            aria-label="Zamknij ostrzeżenie"
+            className="p-0.5 rounded-ui hover:bg-danger-strong/50 shrink-0 transition-colors"
           >
             <X className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
-        )}
-      </div>
+        </div>
+      )}
       {dropped > 0 && (
         <div role="alert" data-testid="folio-dropped-input" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-wrap items-center gap-3">
-          <span className="min-w-0">{DROPPED_INPUT_MESSAGE(dropped)}</span>
-          <button type="button" className="underline font-medium" onClick={() => setDropped(0)}>Rozumiem</button>
+          <span className="min-w-0 flex-1">{DROPPED_INPUT_MESSAGE(dropped)}</span>
+          <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 transition-colors" onClick={() => setDropped(0)}>Rozumiem</button>
         </div>
       )}
       {unplaced.length > 0 && (
-        <div role="alert" data-testid="folio-unplaced-input" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-col gap-1">
+        <div role="alert" data-testid="folio-unplaced-input" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-col gap-1.5">
           <span className="min-w-0">{UNPLACED_INPUT_MESSAGE}</span>
           {unplaced.map((text, index) => <pre key={index} className="whitespace-pre-wrap select-all bg-paper text-ink border border-rule rounded-ui px-2 py-1 font-mono text-meta">{text}</pre>)}
-          <button type="button" className="underline font-medium self-start" onClick={dismissUnplaced}>Rozumiem</button>
+          <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong self-start transition-colors" onClick={dismissUnplaced}>Rozumiem</button>
         </div>
       )}
       {caretMoved && (
         <div role="alert" data-testid="folio-caret-moved" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-wrap items-center gap-3">
-          <span className="min-w-0">{CARET_MOVED_MESSAGE}</span>
-          <button type="button" className="underline font-medium" onClick={() => setCaretMoved(false)}>Rozumiem</button>
+          <span className="min-w-0 flex-1">{CARET_MOVED_MESSAGE}</span>
+          <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 transition-colors" onClick={() => setCaretMoved(false)}>Rozumiem</button>
         </div>
       )}
-      <div ref={wrapper} className="relative flex-1 min-w-0 min-h-0 lexdocx-folio overflow-hidden" aria-busy={installing}>
+      {formattingOpen && (
+        <div
+          data-testid="folio-bullet-hint"
+          className="shrink-0 px-3 py-1 bg-bar border-b border-rule text-[11px] leading-4 text-muted flex flex-wrap items-center gap-x-2 gap-y-0.5"
+        >
+          <span>{BULLET_HINT}</span>
+          <span className="opacity-75">· {READ_ONLY_HINT}</span>
+        </div>
+      )}
+      <div
+        ref={wrapper}
+        data-formatting-open={formattingOpen ? 'true' : 'false'}
+        className="relative flex-1 min-w-0 min-h-0 lexdocx-folio overflow-hidden"
+        aria-busy={installing}
+      >
         {switching && (
-          <div data-testid="folio-switching" className="absolute inset-0 z-50 cursor-wait" aria-hidden="true" />
+          <div data-testid="folio-switching" className="absolute inset-0 z-40 cursor-wait" aria-hidden="true" />
         )}
         {installing && (
-          <div data-testid="folio-installing" className="absolute inset-0 z-50 cursor-wait" aria-hidden="true" />
+          <div data-testid="folio-installing" className="absolute inset-0 z-40 cursor-wait" aria-hidden="true" />
         )}
-        {/* Decision 2: decisions only in the LexDocx panel; folio's own accept/reject buttons are hidden (plan B on the hub stays). */}
-        <style>{'.lexdocx-folio [aria-label="Przyjmij zmianę"], .lexdocx-folio [aria-label="Odrzuć zmianę"], .lexdocx-folio [aria-label="Lista punktowana"] { display: none !important; }'}</style>
         <IntlProvider locale="pl" messages={plMessages as never}>
           <DocxEditor
             ref={editorRef}
@@ -947,6 +1078,9 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
             documentBuffer={initial}
             author={lawyerAuthor}
             mode={mode === 'draft' ? 'editing' : 'suggesting'}
+            showToolbar={true}
+            showOutline={outlineOpen}
+            reviewDisplayMode={markupView}
             showReviewControls={false}
             showHeaderFooterEditing={false}
             autoOpenReviewSidebar={false}
@@ -954,6 +1088,7 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
               pmView.current = editorView as unknown as PmView | null;
               // R3e: a view that shows exactly the installed bytes (nothing unserialized) may become the baseline.
               if (editorView && !editorRef.current?.hasPendingChanges()) sync.viewCreated();
+              if (editorView) window.requestAnimationFrame(() => applyAutoFitZoom());
             }}
             onScrollTopChange={(top) => {
               scrollTop.current = top;
@@ -966,6 +1101,116 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
             onError={(error) => onNotice(error.message, 'error')}
           />
         </IntlProvider>
+
+        {/* Step 3: Whisper-quiet floating Canvas Micro-Pill (hidden while Formatting Toolbar is open to avoid duplicating comments & zoom) */}
+        {!formattingOpen && (
+          <div
+            data-testid="canvas-micro-pill"
+            className={`absolute bottom-2.5 z-[47] inline-flex items-center gap-0.5 rounded-full bg-card/90 backdrop-blur-md border border-edge shadow-sm px-1 py-0.5 text-meta text-muted select-none transition-all ${
+              commentsSidebarOpen ? 'left-3' : 'right-3'
+            }`}
+          >
+            <button
+              type="button"
+              data-testid="canvas-comments-btn"
+              aria-pressed={commentsSidebarOpen}
+              aria-label={`Komentarze na marginesie (${commentCount})`}
+              title="Pokaż lub ukryj komentarze na marginesie"
+              onClick={handleToggleFolioComments}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-meta font-medium transition-colors tabular-nums ${
+                commentsSidebarOpen
+                  ? 'bg-selected text-heading'
+                  : 'text-muted hover:text-heading hover:bg-selected/70'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{commentCount}</span>
+            </button>
+
+            <span className="w-px h-3 bg-rule shrink-0" aria-hidden="true" />
+
+            <button
+              type="button"
+              data-testid="canvas-markup-toggle"
+              aria-pressed={markupView === 'final'}
+              aria-label={
+                markupView === 'all-markup'
+                  ? 'Widok znaczników: Wszystkie znaczniki — przełącz na podgląd bez znaczników'
+                  : 'Widok znaczników: Bez znaczników (podgląd) — przywróć wszystkie znaczniki'
+              }
+              title={
+                markupView === 'all-markup'
+                  ? 'Wszystkie znaczniki (kliknij, aby włączyć podgląd bez znaczników)'
+                  : 'Bez znaczników (podgląd) — kliknij, aby pokazać wszystkie znaczniki'
+              }
+              onClick={() => setMarkupView((v) => (v === 'all-markup' ? 'final' : 'all-markup'))}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-meta font-medium transition-colors whitespace-nowrap ${
+                markupView === 'final'
+                  ? 'bg-check-soft text-check'
+                  : 'text-muted hover:text-heading hover:bg-selected/70'
+              }`}
+            >
+              {markupView === 'all-markup' ? (
+                <>
+                  <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="sr-only">Wszystkie</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Bez znaczników</span>
+                </>
+              )}
+            </button>
+
+            <span className="w-px h-3 bg-rule shrink-0" aria-hidden="true" />
+
+            <div ref={zoomMenuRef} className="relative">
+              <button
+                type="button"
+                data-testid="canvas-zoom-btn"
+                aria-haspopup="menu"
+                aria-expanded={zoomMenuOpen}
+                aria-label={`Powiększenie dokumentu: ${zoomPercent}%`}
+                title="Powiększenie dokumentu"
+                onClick={() => setZoomMenuOpen((open) => !open)}
+                className={`inline-flex items-center px-1.5 py-0.5 rounded-full font-mono text-meta font-medium transition-colors tabular-nums ${
+                  zoomMenuOpen
+                    ? 'bg-selected text-heading'
+                    : 'text-muted hover:text-heading hover:bg-selected/70'
+                }`}
+              >
+                {zoomPercent}%
+              </button>
+              {zoomMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Poziom powiększenia"
+                  className="absolute right-0 bottom-full mb-1.5 w-24 bg-card border border-edge rounded-ui shadow-dialog py-1 z-40"
+                >
+                  {ZOOM_PRESETS.map((preset) => {
+                    const pct = Math.round(preset * 100);
+                    const isCurrent = Math.abs(zoom - preset) < 0.01;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isCurrent}
+                        onClick={() => handleSelectZoom(preset)}
+                        className={`w-full px-2.5 py-1 text-left font-mono text-meta tabular-nums transition-colors ${
+                          isCurrent ? 'bg-selected text-heading font-medium' : 'text-ink hover:bg-surface'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

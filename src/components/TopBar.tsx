@@ -1,172 +1,517 @@
+import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
+  Command,
   Download,
   FileText,
   GitCompareArrows,
+  Keyboard,
+  ListTree,
+  MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
   Plug,
   Save,
 } from 'lucide-react';
 import type { WorkMode } from '../core/types';
+import type { SaveStatus } from './folio-sync';
+
+export interface FolioSyncBannerState {
+  status: SaveStatus;
+  holding: boolean;
+  installing: boolean;
+  switching: boolean;
+}
+
+const HOLDING_MESSAGE = 'Wczytywanie zmian Asystenta… To, co teraz wpiszesz, pojawi się w tekście zaraz po wczytaniu.';
 
 interface TopBarProps {
   fileName: string;
   mode: WorkMode;
   wsConnected: boolean;
+  folioSync?: FolioSyncBannerState | null;
   isSaving: boolean;
   isComparing?: boolean;
   isRedlinePreview?: boolean;
+  outlineOpen?: boolean;
+  formattingOpen?: boolean;
   sidebarOpen: boolean;
   onOpenDocPicker: () => void;
   onChangeMode: (mode: WorkMode) => void;
+  onToggleOutline?: () => void;
+  onToggleFormatting?: () => void;
   onOpenMcpModal: () => void;
   onOpenCompareModal?: () => void;
   onSaveWorkingCopy: () => void;
   onOpenExportModal: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenShortcutsHelp?: () => void;
   onToggleSidebar: () => void;
+}
+
+function describeSyncState(sync: FolioSyncBannerState): {
+  calmSaved: boolean;
+  dotClass: string;
+  label: string;
+} {
+  if (sync.switching) {
+    return {
+      calmSaved: false,
+      dotClass: 'bg-check-dot',
+      label: 'Przełączanie dokumentu… (w tym czasie okno nie przyjmuje wpisywania)',
+    };
+  }
+  if (sync.holding) {
+    return {
+      calmSaved: false,
+      dotClass: 'bg-check-dot',
+      label: HOLDING_MESSAGE,
+    };
+  }
+  if (sync.installing) {
+    return {
+      calmSaved: false,
+      dotClass: 'bg-check-dot',
+      label: 'Wczytywanie zmian Asystenta… (w tym czasie okno nie przyjmuje wpisywania)',
+    };
+  }
+  if (sync.status === 'saving') {
+    return {
+      calmSaved: false,
+      dotClass: 'bg-check-dot',
+      label: 'Zapisywanie poprawek w Hubie…',
+    };
+  }
+  if (sync.status === 'failed') {
+    return {
+      calmSaved: false,
+      dotClass: 'bg-danger-dot',
+      label: 'Nie zapisano poprawek w Hubie (Hub nie odpowiedział albo zwrócił błąd). Treść jest w oknie; ponawiam zapis…',
+    };
+  }
+  if (sync.status === 'dirty') {
+    return {
+      calmSaved: false,
+      dotClass: 'bg-check-dot',
+      label: 'Niezapisane poprawki',
+    };
+  }
+  return {
+    calmSaved: true,
+    dotClass: 'bg-confirm-dot',
+    label: 'Poprawki zapisane w Hubie',
+  };
 }
 
 export function TopBar({
   fileName,
   mode,
   wsConnected,
+  folioSync = null,
   isSaving,
   isComparing = false,
   isRedlinePreview = false,
+  outlineOpen = false,
+  formattingOpen = false,
   sidebarOpen,
   onOpenDocPicker,
   onChangeMode,
+  onToggleOutline,
+  onToggleFormatting,
   onOpenMcpModal,
   onOpenCompareModal,
   onSaveWorkingCopy,
   onOpenExportModal,
+  onOpenCommandPalette,
+  onOpenShortcutsHelp,
   onToggleSidebar,
 }: TopBarProps) {
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const modeMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!modeMenuOpen && !moreMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (modeMenuOpen && modeMenuRef.current && !modeMenuRef.current.contains(target)) {
+        setModeMenuOpen(false);
+      }
+      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(target)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setModeMenuOpen(false);
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [modeMenuOpen, moreMenuOpen]);
+
+  const syncInfo = !isRedlinePreview && folioSync ? describeSyncState(folioSync) : null;
+  const syncTooltip = syncInfo
+    ? `${wsConnected ? 'Połączenie lokalne aktywne' : 'Łączenie z lokalnym Hubem…'} · ${syncInfo.label}`
+    : wsConnected
+      ? 'Połączenie lokalne aktywne'
+      : 'Łączenie z lokalnym Hubem…';
+
   return (
-    <header className="min-h-14 xl:h-14 shrink-0 bg-paper border-b border-rule px-3 sm:px-4 2xl:px-6 py-1.5 xl:py-0 flex flex-wrap xl:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 2xl:gap-x-4 z-20">
-      {/* Left zone: Brand + Document switcher + quiet live local connection state */}
-      <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
-        <span className="text-base font-medium tracking-tight text-heading whitespace-nowrap shrink-0">
+    <header className="relative h-12 shrink-0 bg-bar border-b border-rule px-3 lg:px-4 flex flex-nowrap items-center justify-between gap-2 z-40">
+      {/* Left zone: Brand / Document switcher · Unified quiet sync status · Compact Work Mode pill */}
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="text-[15px] font-semibold tracking-tight text-heading whitespace-nowrap shrink-0">
           TropWord
         </span>
-        <span className="hidden sm:inline text-control select-none shrink-0" aria-hidden="true">
+        <span className="hidden sm:inline text-control/70 select-none shrink-0" aria-hidden="true">
           /
         </span>
         <button
           type="button"
           onClick={onOpenDocPicker}
-          className="inline-flex items-center gap-1.5 min-h-8 px-1.5 xl:px-2 rounded-ui text-label 2xl:text-ui font-medium text-ink hover:bg-selected transition-colors min-w-0 max-w-[250px] 2xl:max-w-[340px]"
+          className="inline-flex items-center gap-1.5 h-8 px-1.5 lg:px-2 rounded-ui text-label font-medium text-ink hover:bg-selected transition-colors min-w-0 max-w-[180px] lg:max-w-[230px] xl:max-w-[280px]"
           title="Zmień lub wgraj plik .docx"
         >
-          <FileText className="w-4 h-4 text-muted shrink-0" aria-hidden="true" />
+          <FileText className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
           <span className="truncate">{fileName}</span>
           <ChevronDown className="w-3.5 h-3.5 text-control shrink-0" aria-hidden="true" />
         </button>
 
-        <div className="hidden md:flex flex-col min-[1420px]:flex-row min-[1420px]:items-center min-[1420px]:gap-1.5 text-meta leading-[15px] text-muted whitespace-nowrap shrink-0 pl-2 min-[1420px]:pl-2.5 border-l border-rule">
-          <span>Połączenie lokalne</span>
-          <span className="hidden min-[1420px]:inline text-control" aria-hidden="true">
-            ·
+        {/* Unified live status slot */}
+        {!isRedlinePreview && syncInfo ? (
+          <span
+            data-testid="folio-save-status"
+            aria-live="polite"
+            title={syncTooltip}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-meta text-muted whitespace-nowrap shrink-0"
+          >
+            <span
+              className={`trop-dot ${!wsConnected && syncInfo.calmSaved ? 'bg-check-dot' : syncInfo.dotClass}`}
+              aria-hidden="true"
+            />
+            {syncInfo.calmSaved ? (
+              <>
+                <span aria-hidden="true">Zapisano</span>
+                <span className="sr-only">Poprawki zapisane w Hubie</span>
+              </>
+            ) : (
+              <span
+                className={`truncate max-w-[170px] xl:max-w-[260px] ${
+                  folioSync?.status === 'failed' ? 'text-danger font-medium' : 'text-ink'
+                }`}
+              >
+                {syncInfo.label}
+              </span>
+            )}
           </span>
-          <span className="inline-flex items-center gap-1.5">
+        ) : !isRedlinePreview ? (
+          <span
+            title={syncTooltip}
+            className="hidden md:inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full text-meta text-muted whitespace-nowrap shrink-0"
+          >
             <span
               className={`trop-dot ${wsConnected ? 'bg-confirm-dot' : 'bg-check-dot'}`}
               aria-hidden="true"
             />
-            <span className={wsConnected ? 'text-confirm font-medium' : 'text-check font-medium'}>
-              {wsConnected ? 'aktywne' : 'łączenie…'}
-            </span>
+            <span className="hidden xl:inline">{wsConnected ? 'Połączono' : 'Łączenie…'}</span>
           </span>
+        ) : null}
+
+        {/* Compact clickable Work Mode pill */}
+        <div ref={modeMenuRef} className="relative shrink-0">
+          <button
+            type="button"
+            data-testid="work-mode-pill"
+            disabled={isRedlinePreview}
+            aria-haspopup="menu"
+            aria-expanded={modeMenuOpen}
+            aria-label={
+              mode === 'draft'
+                ? 'Tryb pracy: Własny projekt'
+                : 'Tryb pracy: Recenzja umowy'
+            }
+            title={
+              isRedlinePreview
+                ? 'Niedostępne w podglądzie porównania — wróć do dokumentu roboczego'
+                : mode === 'draft'
+                  ? 'Tryb: Własny projekt (edycja bezpośrednia)'
+                  : 'Tryb: Recenzja umowy (Track Changes)'
+            }
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setModeMenuOpen((open) => !open);
+            }}
+            className={`inline-flex items-center gap-1 h-7 px-2 rounded-full text-meta font-medium transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+              !isRedlinePreview && mode === 'draft'
+                ? 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200/80 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-700/60'
+                : 'bg-selected/75 text-muted hover:text-heading hover:bg-selected border border-transparent'
+            }`}
+          >
+            <span>{mode === 'draft' ? 'Własny projekt' : 'Recenzja'}</span>
+            <ChevronDown className="w-3 h-3 opacity-75 shrink-0" aria-hidden="true" />
+          </button>
+
+          {modeMenuOpen && !isRedlinePreview && (
+            <div
+              role="menu"
+              aria-label="Tryb pracy dokumentu"
+              className="absolute left-0 mt-1.5 w-64 bg-card border border-edge rounded-ui shadow-dialog p-1 z-40"
+            >
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={mode === 'review'}
+                onClick={() => {
+                  setModeMenuOpen(false);
+                  onChangeMode('review');
+                }}
+                className={`w-full text-left px-2.5 py-2 rounded-ui flex items-start justify-between gap-2 transition-colors ${
+                  mode === 'review' ? 'bg-selected text-heading' : 'text-ink hover:bg-surface'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-label font-medium">Recenzja umowy</div>
+                  <div className="text-[11px] text-muted">Edycje zapisują się jako Track Changes</div>
+                </div>
+                {mode === 'review' && <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-heading" aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={mode === 'draft'}
+                onClick={() => {
+                  setModeMenuOpen(false);
+                  onChangeMode('draft');
+                }}
+                className={`w-full text-left px-2.5 py-2 rounded-ui flex items-start justify-between gap-2 transition-colors ${
+                  mode === 'draft' ? 'bg-selected text-heading' : 'text-ink hover:bg-surface'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-label font-medium">Własny projekt</div>
+                  <div className="text-[11px] text-muted">Edycja bezpośrednia z paskiem formatowania</div>
+                </div>
+                {mode === 'draft' && <Check className="w-3.5 h-3.5 mt-0.5 shrink-0 text-heading" aria-hidden="true" />}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Middle zone: Work mode segmented selector (Recenzja umowy / Własny projekt) */}
-      <div
-        role="group"
-        aria-label="Tryb pracy dokumentu"
-        className="hidden md:flex items-center gap-0.5 p-0.5 bg-surface rounded-ui border border-rule shrink-0"
-      >
-        <button
-          type="button"
-          disabled={isRedlinePreview}
-          title={isRedlinePreview ? 'Niedostępne w podglądzie porównania — wróć do dokumentu roboczego' : undefined}
-          onClick={() => onChangeMode('review')}
-          aria-pressed={!isRedlinePreview && mode === 'review'}
-          className={`min-h-7 px-2 min-[1420px]:px-2.5 text-meta min-[1420px]:text-label font-medium rounded-ui transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
-            !isRedlinePreview && mode === 'review'
-              ? 'bg-selected text-ink'
-              : 'text-muted hover:text-ink hover:bg-selected/50'
-          }`}
-        >
-          Recenzja umowy
-        </button>
-        <button
-          type="button"
-          disabled={isRedlinePreview}
-          title={isRedlinePreview ? 'Niedostępne w podglądzie porównania — wróć do dokumentu roboczego' : undefined}
-          onClick={() => onChangeMode('draft')}
-          aria-pressed={!isRedlinePreview && mode === 'draft'}
-          className={`min-h-7 px-2 min-[1420px]:px-2.5 text-meta min-[1420px]:text-label font-medium rounded-ui transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
-            !isRedlinePreview && mode === 'draft'
-              ? 'bg-selected text-ink'
-              : 'text-muted hover:text-ink hover:bg-selected/50'
-          }`}
-        >
-          Własny projekt
-        </button>
-      </div>
+      {/* Right zone: Quiet ghost toggles + Single Primary CTA + Overflow Menu + Panel toggle */}
+      <div className="flex items-center gap-1 shrink-0">
+        {onToggleOutline && (
+          <button
+            type="button"
+            data-testid="toggle-outline-btn"
+            disabled={isRedlinePreview}
+            aria-pressed={!isRedlinePreview && outlineOpen}
+            aria-label="Konspekt"
+            title={
+              isRedlinePreview
+                ? 'Niedostępne w podglądzie porównania'
+                : 'Pokaż lub ukryj konspekt (⌘\\)'
+            }
+            onClick={onToggleOutline}
+            className="inline-flex items-center justify-center w-8 h-8 action-ghost transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <ListTree className="w-4 h-4" aria-hidden="true" />
+          </button>
+        )}
 
-      {/* Right zone: Actions */}
-      <div className="flex items-center gap-1.5 2xl:gap-2 shrink-0 ml-auto xl:ml-0">
-        <button
-          type="button"
-          onClick={onOpenMcpModal}
-          className="hidden sm:inline-flex items-center gap-1.5 min-h-8 px-2 2xl:px-2.5 text-meta min-[1420px]:text-label font-medium text-ink hover:bg-selected rounded-ui transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plug className="w-3.5 h-3.5 text-muted shrink-0 xl:hidden min-[1420px]:inline" aria-hidden="true" />
-          <span>Połączenie z asystentem</span>
-        </button>
+        {onToggleFormatting && (
+          <button
+            type="button"
+            data-testid="toggle-formatting-btn"
+            disabled={isRedlinePreview}
+            aria-pressed={!isRedlinePreview && formattingOpen}
+            title={
+              isRedlinePreview
+                ? 'Niedostępne w podglądzie porównania'
+                : 'Narzędzia formatowania (⌘⌥R)'
+            }
+            onClick={onToggleFormatting}
+            className="inline-flex items-center gap-1.5 h-8 px-2 text-label font-medium action-ghost transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span className="font-serif text-[13px] font-semibold leading-none" aria-hidden="true">
+              Aa
+            </span>
+            <span className="hidden sm:inline">Formatuj</span>
+          </button>
+        )}
 
         {onOpenCompareModal && (
           <button
             type="button"
             onClick={onOpenCompareModal}
-            className="inline-flex items-center gap-1.5 min-h-8 px-2 min-[1420px]:px-2.5 2xl:px-3 text-meta min-[1420px]:text-label font-medium action-secondary transition-colors whitespace-nowrap shrink-0"
+            aria-label={isComparing ? 'Porównywanie…' : 'Porównaj wersje'}
+            title="Porównaj dwie wersje dokumentu"
+            className="inline-flex items-center gap-1.5 h-8 px-2 text-label font-medium action-ghost transition-colors whitespace-nowrap shrink-0"
           >
-            <GitCompareArrows className="w-3.5 h-3.5 text-muted shrink-0 xl:hidden min-[1420px]:inline" aria-hidden="true" />
-            <span>{isComparing ? 'Porównywanie…' : 'Porównaj wersje'}</span>
+            <GitCompareArrows className="w-3.5 h-3.5 shrink-0 hidden md:inline" aria-hidden="true" />
+            <span>{isComparing ? 'Porównywanie…' : 'Porównaj'}</span>
           </button>
         )}
 
         <button
           type="button"
-          onClick={onSaveWorkingCopy}
-          disabled={isSaving || isRedlinePreview}
-          title={isRedlinePreview ? 'Niedostępne w podglądzie porównania — wróć do dokumentu roboczego' : undefined}
-          className="inline-flex items-center gap-1.5 min-h-8 px-2 min-[1420px]:px-2.5 2xl:px-3 text-meta min-[1420px]:text-label font-medium action-secondary transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
-        >
-          <Save className="w-3.5 h-3.5 text-muted shrink-0 xl:hidden min-[1420px]:inline" aria-hidden="true" />
-          <span>{isSaving ? 'Zapisywanie…' : 'Zapisz kopię'}</span>
-        </button>
-
-        <button
-          type="button"
           onClick={onOpenExportModal}
           disabled={isRedlinePreview}
-          title={isRedlinePreview ? 'Niedostępne w podglądzie porównania — wróć do dokumentu roboczego' : undefined}
-          className="inline-flex items-center gap-1.5 min-h-8 px-2.5 2xl:px-3 text-meta min-[1420px]:text-label font-medium action-primary transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+          aria-label="Eksportuj dla klienta"
+          title={
+            isRedlinePreview
+              ? 'Niedostępne w podglądzie porównania — wróć do dokumentu roboczego'
+              : 'Eksportuj dokument dla klienta (.klient.docx / .final.docx / PDF)'
+          }
+          className="inline-flex items-center gap-1.5 h-8 px-2.5 lg:px-3 text-label font-medium action-primary transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
         >
-          <Download className="w-3.5 h-3.5 shrink-0 xl:hidden min-[1420px]:inline" aria-hidden="true" />
-          <span>Eksportuj dla klienta</span>
+          <Download className="w-3.5 h-3.5 shrink-0 hidden md:inline" aria-hidden="true" />
+          <span>Eksportuj</span>
         </button>
+
+        {/* Overflow menu (⋯) */}
+        <div ref={moreMenuRef} className="relative shrink-0">
+          <button
+            type="button"
+            data-testid="topbar-more-btn"
+            aria-label="Więcej akcji"
+            aria-haspopup="menu"
+            aria-expanded={moreMenuOpen}
+            title="Więcej akcji"
+            onClick={() => {
+              setModeMenuOpen(false);
+              setMoreMenuOpen((open) => !open);
+            }}
+            className={`inline-flex items-center justify-center w-8 h-8 action-ghost transition-colors shrink-0 ${
+              moreMenuOpen ? 'bg-selected text-heading' : ''
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+          </button>
+
+          {moreMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Więcej akcji dokumentu"
+              className="absolute right-0 mt-1.5 w-64 bg-card border border-edge rounded-ui shadow-dialog p-1 z-40"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="menu-save-working-copy"
+                disabled={isSaving || isRedlinePreview}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onSaveWorkingCopy();
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-ui text-label text-ink hover:bg-surface flex items-center justify-between gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Save className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
+                  <span className="truncate">{isSaving ? 'Zapisywanie…' : 'Zapisz kopię'}</span>
+                </span>
+                <kbd className="font-mono text-[11px] text-muted bg-surface px-1.5 py-0.5 rounded-ui shrink-0">
+                  ⌘S
+                </kbd>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="menu-mcp-connect"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenMcpModal();
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-ui text-label text-ink hover:bg-surface flex items-center justify-between gap-2 transition-colors"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Plug className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
+                  <span className="truncate">Połączenie z asystentem</span>
+                </span>
+                <span
+                  className={`trop-dot ${wsConnected ? 'bg-confirm-dot' : 'bg-check-dot'}`}
+                  title={wsConnected ? 'Połączenie lokalne aktywne' : 'Łączenie…'}
+                  aria-hidden="true"
+                />
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={isRedlinePreview}
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onChangeMode(mode === 'review' ? 'draft' : 'review');
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-ui text-label text-ink hover:bg-surface flex items-center justify-between gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <span className="truncate">
+                  {mode === 'review' ? 'Tryb pracy: Własny projekt' : 'Tryb pracy: Recenzja umowy'}
+                </span>
+              </button>
+
+              <div className="my-1 border-t border-rule" role="separator" />
+
+              {onOpenCommandPalette && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-command-palette"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenCommandPalette();
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-ui text-label text-ink hover:bg-surface flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Command className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
+                    <span className="truncate">Polecenia</span>
+                  </span>
+                  <kbd className="font-mono text-[11px] text-muted bg-surface px-1.5 py-0.5 rounded-ui shrink-0">
+                    ⌘K
+                  </kbd>
+                </button>
+              )}
+
+              {onOpenShortcutsHelp && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenShortcutsHelp();
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-ui text-label text-ink hover:bg-surface flex items-center justify-between gap-2 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Keyboard className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
+                    <span className="truncate">Skróty klawiaturowe</span>
+                  </span>
+                  <kbd className="font-mono text-[11px] text-muted bg-surface px-1.5 py-0.5 rounded-ui shrink-0">
+                    ?
+                  </kbd>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
           onClick={onToggleSidebar}
           aria-label={sidebarOpen ? 'Zwiń panel boczny' : 'Rozwiń panel boczny'}
           title={sidebarOpen ? 'Zwiń panel boczny' : 'Rozwiń panel boczny'}
-          className="p-2 text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors shrink-0"
+          className="inline-flex items-center justify-center w-8 h-8 action-ghost transition-colors shrink-0"
         >
           {sidebarOpen ? (
             <PanelRightClose className="w-4 h-4" aria-hidden="true" />

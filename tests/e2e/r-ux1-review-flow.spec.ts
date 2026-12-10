@@ -44,8 +44,10 @@ test('R-UX1: pressing A accepts the selected Assistant change and auto-advances 
     const cards = page.locator('[data-change-id]');
     await expect(cards).toHaveCount(3, { timeout: 15_000 });
 
-    // Auto-advance checkbox is checked by default
+    // Auto-advance checkbox is checked by default (inside Inspector ⋯ menu)
+    await page.getByTestId('inspector-more-btn').click();
     await expect(page.getByTestId('auto-advance-toggle')).toBeChecked();
+    await page.keyboard.press('Escape');
 
     // First change is initially selected
     const firstId = await cards.nth(0).getAttribute('data-change-id');
@@ -149,7 +151,8 @@ test('R-UX1: search, author filter, Do sprawdzenia scope, and auto-advance persi
     const commentCards = page.getByTestId('inspector-comment-card');
     await expect(commentCards).toHaveCount(2);
 
-    // Typing letters including a/r/j/k into search input filters without triggering shortcuts
+    // Open filter drawer via 🔍 toggle; typing letters including a/r/j/k into search input filters without triggering shortcuts
+    await page.getByTestId('inspector-filter-toggle').click();
     const searchInput = page.getByTestId('review-search-input');
     await searchInput.fill('archiwum');
     await expect(searchInput).toHaveValue('archiwum');
@@ -174,13 +177,15 @@ test('R-UX1: search, author filter, Do sprawdzenia scope, and auto-advance persi
     await expect(page.locator('[data-change-id]')).toHaveCount(2);
     await expect(page.getByTestId('attention-audit-section')).toBeVisible();
 
-    // Uncheck auto-advance and verify it is remembered across reload
+    // Uncheck auto-advance (inside Inspector ⋯ menu) and verify it is remembered across reload
+    await page.getByTestId('inspector-more-btn').click();
     const toggle = page.getByTestId('auto-advance-toggle');
     await expect(toggle).toBeChecked();
     await toggle.uncheck();
     await expect(toggle).not.toBeChecked();
     await page.reload();
     await expect(page.getByTestId('folio-view')).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId('inspector-more-btn').click();
     await expect(page.getByTestId('auto-advance-toggle')).not.toBeChecked();
   } finally {
     await hub.stop();

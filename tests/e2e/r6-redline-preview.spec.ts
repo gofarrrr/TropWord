@@ -67,12 +67,15 @@ test('R6 read-only .redline.docx preview works from Compare modal and Document P
     await expect(cards.first()).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('redline-preview-panel')).toContainText('Klauzula dopisana w wersji B');
 
-    // Strictly read-only: no Accept / Reject buttons in the right panel; TopBar edit/save/export buttons disabled.
+    // Strictly read-only: no Accept / Reject buttons in the right panel; TopBar edit/save/export controls disabled.
     await expect(page.getByTestId('redline-preview-panel').getByRole('button', { name: /Przyjmij|Odrzuć/i })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Zapisz kopię' })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Eksportuj dla klienta' })).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Recenzja umowy' })).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Własny projekt' })).toBeDisabled();
+    await expect(page.getByTestId('work-mode-pill')).toBeDisabled();
+    await expect(page.getByTestId('toggle-formatting-btn')).toBeDisabled();
+    await expect(page.getByTestId('toggle-outline-btn')).toBeDisabled();
+    await page.getByTestId('topbar-more-btn').click();
+    await expect(page.getByTestId('menu-save-working-copy')).toBeDisabled();
+    await page.keyboard.press('Escape');
 
     // Click card + press J to step cleanly without error.
     await cards.first().click();
@@ -86,8 +89,11 @@ test('R6 read-only .redline.docx preview works from Compare modal and Document P
     await page.getByTestId('exit-redline-preview-btn').click();
     await expect(page.getByTestId('redline-preview-banner')).toHaveCount(0);
     await expect(page.getByTestId('folio-view')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByRole('button', { name: 'Zapisz kopię' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Eksportuj dla klienta' })).toBeEnabled();
+    await expect(page.getByTestId('work-mode-pill')).toBeEnabled();
+    await page.getByTestId('topbar-more-btn').click();
+    await expect(page.getByTestId('menu-save-working-copy')).toBeEnabled();
+    await page.keyboard.press('Escape');
 
     // 4. Open the same .redline.docx from the Document Picker read-only section.
     await page.getByRole('button', { name: /umowa-v[12]\.docx/i }).first().click();
