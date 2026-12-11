@@ -290,12 +290,36 @@ export function collectReviewAuthors(
   });
 }
 
+const BODY_INSERTED_MARK_RE = /^part:word\/document\.xml:w:ins:\d+$/;
+
+/**
+ * Hides the redundant empty paragraph-mark card (`part:word/document.xml:w:ins:<id>`) when
+ * its companion `insert_paragraph` card with the same `anchorId` and `author` is already listed
+ * (accepting or rejecting the paragraph card resolves both revisions atomically).
+ */
+export function collapseCompanionParagraphMarks(
+  changes: readonly TrackedChangeSummary[],
+): TrackedChangeSummary[] {
+  const insertedParagraphKeys = new Set<string>();
+  for (const ch of changes) {
+    if (ch.kind === 'insert_paragraph' && ch.anchorId && !ch.changeId.startsWith('part:')) {
+      insertedParagraphKeys.add(`${ch.anchorId}\0${ch.author}`);
+    }
+  }
+  if (insertedParagraphKeys.size === 0) return [...changes];
+  return changes.filter((ch) => {
+    if (!BODY_INSERTED_MARK_RE.test(ch.changeId)) return true;
+    if (ch.oldText.trim() || ch.newText.trim() || ch.resolutionMessage) return true;
+    return !insertedParagraphKeys.has(`${ch.anchorId}\0${ch.author}`);
+  });
+}
+
 export function filterTrackedChanges(
   changes: readonly TrackedChangeSummary[],
   options: ReviewFilterOptions,
 ): TrackedChangeSummary[] {
   const needle = normalizeSearchQuery(options.query);
-  return changes.filter((change) => {
+  return collapseCompanionParagraphMarks(changes).filter((change) => {
     if (options.scope === 'assistant' && change.author !== 'Asystent') return false;
     if (options.scope === 'needs_attention' && !isChangeNeedsAttention(change)) return false;
     if (options.author && change.author !== options.author) return false;

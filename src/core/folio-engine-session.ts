@@ -24,8 +24,8 @@ import type { TypographyApplyResult, TypographyUpdate } from './legal-audit';
 import { TYPOGRAPHY_REVIEW_LOCK, hasOpenVerificationFlag, normalizeCitationVerifications, typographyUpdates } from './legal-audit';
 import { textHunks } from './text-hunks';
 import { editorAdapter } from './editor-adapter';
-import { foreignChangeKeys, parseDocxBuffer, type ForeignChangeKey } from './ooxml-engine';
-import { applyXmlEdits, documentParagraphPlaces, packageExportParts, passiveWordParts, storyPartsByDocument, type XmlEdit } from './ooxml-structure';
+import { foreignChangeKeys, parseDocxBuffer, resolveStoryChange, type ForeignChangeKey } from './ooxml-engine';
+import { applyXmlEdits, documentParagraphPlaces, packageExportParts, passiveWordParts, repairParagraphContainers, storyPartName, storyPartsByDocument, type XmlEdit } from './ooxml-structure';
 import { paraIdAt, w14ParaIdOf, w14Prefixes, withParaIds } from './para-ids';
 import { withCommentParaIds } from './comment-para-ids';
 import { NO_UTF16_PARTS, fromFolioView, toFolioView, utf16Parts, type Utf16Parts } from './folio-input';
@@ -219,11 +219,12 @@ interface ReviewerResolveInternals {
 const RESOLVE_TOGETHER = new Set(['insertion', 'deletion']);
 
 /**
- * R-UX2: explanation attached to header, footer, footnote and endnote changes in folio snapshots.
- * Folio decides single changes only in the main body; those story-part changes must be resolved in Word.
+ * Explanation attached to non-body changes outside resolvable story parts (headers, footers, footnotes, endnotes).
  */
 export const FOLIO_STORY_RESOLUTION_MESSAGE =
-  'Zmiany w nagłówku, stopce lub przypisie można rozstrzygnąć tylko w Wordzie (silnik folio obsługuje pojedyncze decyzje wyłącznie w treści głównej).';
+  'Tej zmiany poza treścią główną nie można rozstrzygnąć pojedynczo w TropWord — rozstrzygnij ją w zewnętrznym edytorze (np. Word lub WordCraft).';
+
+const STORY_PART_CHANGE_ID = /^part:(word\/(?:header[^/]*|footer[^/]*|footnotes|endnotes)\.xml):/i;
 
 /**
  * R5b: resolves text insertions and deletions in ONE folio session commit, the way folio's own acceptChange and
@@ -509,24 +510,40 @@ export class FolioEngineSession implements EngineSession {
 
   async snapshot(lawyerAuthor: string): Promise<DocumentSnapshot> {
     const snap = await editorAdapter.getStructuredSnapshot(this.projection, lawyerAuthor);
+    // Propagate needsVerification to companion paragraph-mark revisions (e.g. part:word/document.xml:w:ins:16)
+    // owned by a flagged insert_paragraph proposal so bulk accept never resolves a flagged paragraph's mark alone.
+    const flaggedCompanionIds = new Set<string>();
+    for (const meta of this.changeMeta.values()) {
+      if (!meta.needsVerification || !meta.proposalChangeIds) continue;
+      for (const id of meta.proposalChangeIds) {
+        const m = /^chg_(\d+)$/.exec(id);
+        if (m) flaggedCompanionIds.add(m[1]);
+      }
+    }
     return {
       ...snap,
       trackedChanges: snap.trackedChanges.map((change) => {
         const isNonBodyPart = Boolean(change.partName && change.partName !== 'word/document.xml');
+        const isResolvableStoryPart = Boolean(change.partName && storyPartName.test(change.partName));
         const isSpecialChange =
           change.changeId.startsWith('part:') ||
           change.changeId.startsWith('nested:') ||
           change.changeId.startsWith('pkg:');
         const revIds = !isNonBodyPart && !isSpecialChange ? this.revisionIds(change.changeId) : [];
-        const withRevisionIds = revIds.length > 0 ? { ...change, revisionIds: revIds } : change;
-        if (withRevisionIds.resolutionMessage) return withRevisionIds;
-        if (!isNonBodyPart) return withRevisionIds;
+        const markMatch = /^part:word\/document\.xml:w:(?:ins|del):(\d+)$/.exec(change.changeId);
+        const flaggedCompanion = Boolean(markMatch && flaggedCompanionIds.has(markMatch[1]));
+        const withMeta = {
+          ...(revIds.length > 0 ? { ...change, revisionIds: revIds } : change),
+          ...(flaggedCompanion && !change.needsVerification ? { needsVerification: true } : {}),
+        };
+        if (withMeta.resolutionMessage) return withMeta;
+        if (!isNonBodyPart || isResolvableStoryPart) return withMeta;
         return {
-          ...withRevisionIds,
+          ...withMeta,
           resolutionMessage: FOLIO_STORY_RESOLUTION_MESSAGE,
           unsupportedActions: ['accept', 'reject'],
           canAcceptOnCleanExport:
-            withRevisionIds.canAcceptOnCleanExport ?? (withRevisionIds.author === 'Asystent' || withRevisionIds.author === lawyerAuthor),
+            withMeta.canAcceptOnCleanExport ?? (withMeta.author === 'Asystent' || withMeta.author === lawyerAuthor),
         };
       }),
     };
@@ -1183,8 +1200,7 @@ export class FolioEngineSession implements EngineSession {
     const known = new Map(this.folioChanges().map((change) => [change.id, change]));
     const targets = ids.filter((id) => known.has(id));
     if (targets.length === 0 && changeId.startsWith('part:')) {
-      // R4g D4: a change in a header, footer or footnote is listed (with its part) but this engine decides only changes of the main text.
-      return `nie zastosowano: zmiana ${changeId} leży w nagłówku, stopce lub przypisie, a silnik folio rozstrzyga takie zmiany tylko w Wordzie (sprawdzono, czy zmiana jest na liście zmian treści głównej); decyzji nie zapisano.`;
+      return `nie zastosowano: zmiany ${changeId} poza treścią główną nie można rozstrzygnąć pojedynczo w TropWord — rozstrzygnij ją w zewnętrznym edytorze (np. Word lub WordCraft); decyzji nie zapisano.`;
     }
     if (targets.length === 0) {
       return `nie zastosowano: zmiany ${changeId} nie ma na liście zmian, które silnik folio rozstrzyga pojedynczo (sprawdzono w:id ${ids.join(', ')} w getChanges()); decyzji nie zapisano.`;
@@ -1261,12 +1277,81 @@ export class FolioEngineSession implements EngineSession {
     });
   }
 
+  /**
+   * Resolves a tracked change inside a header, footer, footnote, or endnote part directly in OOXML,
+   * patching ONLY that story part in the ZIP package while leaving word/document.xml and every other
+   * part byte-identical, then verifying scope and reloading the Folio reviewer.
+   */
+  private async decideStoryPart(
+    changeId: string,
+    action: 'accept' | 'reject',
+    lawyerAuthor: string,
+  ): Promise<ApplyResult> {
+    const scratch = await parseDocxBuffer(this.current, {
+      ...this.meta,
+      docRevision: this.projection.docRevision,
+      mode: this.projection.mode,
+      lastCheckpointAt: this.projection.lastCheckpointAt,
+    });
+    const resolved = resolveStoryChange(scratch, changeId, action, lawyerAuthor);
+    if (!resolved) {
+      return refusal(`nie zastosowano: nie znaleziono zmiany ${changeId} w nagłówku, stopce lub przypisie; decyzji nie zapisano.`);
+    }
+    if (resolved.status !== 'applied') {
+      return refusal(resolved.reason ?? 'nie zastosowano: tej zmiany w nagłówku, stopce lub przypisie nie można rozstrzygnąć pojedynczo; decyzji nie zapisano.');
+    }
+    const dirtyParts: Array<[string, string]> = [];
+    for (const [file, part] of storyPartsByDocument.get(scratch) ?? []) {
+      if (!part.dirty) continue;
+      if (!storyPartName.test(file)) {
+        return refusal(`nie zastosowano: rozstrzygnięcie zmiany ${changeId} zmieniłoby nieoczekiwaną część pakietu (${file}); decyzji nie zapisano.`);
+      }
+      dirtyParts.push([file, declaredAsUtf8(repairParagraphContainers(part.xml))]);
+    }
+    if (dirtyParts.length === 0) {
+      return refusal(`nie zastosowano: rozstrzygnięcie zmiany ${changeId} nie zmieniło treści nagłówka, stopki ani przypisu; decyzji nie zapisano.`);
+    }
+    const zip = await JSZip.loadAsync(this.current);
+    for (const [file, xml] of dirtyParts) {
+      const existing = zip.file(file);
+      zip.file(file, xml, existing ? { date: existing.date, createFolders: false } : { createFolders: false });
+    }
+    const nextBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    const violation = await describeScopeViolation(this.current, nextBytes, {
+      parts: dirtyParts.map(([file]) => file),
+      paragraphs: new Set(),
+      repack: false,
+    });
+    if (violation) return refusal(violation);
+
+    const nextReviewer = await this.openReviewer(nextBytes, ASSISTANT);
+    if (nextReviewer.snapshot().blocks.length === 0 && this.folioBlocks().length > 0) {
+      return refusal('nie zastosowano: po rozstrzygnięciu zmiany w nagłówku, stopce lub przypisie treść główna dokumentu okazała się pusta; decyzji nie zapisano.');
+    }
+    this.reviewer = nextReviewer;
+    this.current = nextBytes;
+    this.pending = false;
+    await this.rebuild(nextBytes);
+    this.changeMeta.delete(changeId);
+    for (const rel of resolved.relatedChangeIds ?? []) this.changeMeta.delete(rel);
+    this.projection.docRevision += 1;
+    return {
+      status: 'applied',
+      changeId,
+      ...(resolved.relatedChangeIds?.length ? { relatedChangeIds: resolved.relatedChangeIds } : {}),
+      docRevision: this.projection.docRevision,
+    };
+  }
+
   private async decide(
     changeId: string,
     action: 'accept' | 'reject',
     lawyerAuthor: string,
     allowedCoalescedIds?: ReadonlySet<number>,
   ): Promise<ApplyResult> {
+    if (STORY_PART_CHANGE_ID.test(changeId)) {
+      return this.decideStoryPart(changeId, action, lawyerAuthor);
+    }
     void lawyerAuthor;
     const plan = this.planDecision(changeId, allowedCoalescedIds);
     if (typeof plan === 'string') return refusal(plan);
@@ -1354,8 +1439,9 @@ export class FolioEngineSession implements EngineSession {
       const was = openBefore.get(id);
       return was !== undefined && kindOf(was.type) === kindOf(survivor.type) && was.author === survivor.author;
     }));
-    const changeIds = targets
+    const bodyChangeIds = targets
       .filter(({ changeId }) => {
+        if (STORY_PART_CHANGE_ID.test(changeId)) return false;
         const targetIds = idsOf.get(changeId)!;
         if (targetIds.length === 0) return false;
         if (leftProjection.has(changeId)) return false;
@@ -1366,6 +1452,24 @@ export class FolioEngineSession implements EngineSession {
         return !couldBe(targetIds);
       })
       .map(({ changeId }) => changeId);
+
+    // Resolve eligible story-part targets (headers, footers, footnotes, endnotes) cleanly after body decisions.
+    const storyTargets = targets.filter(({ changeId }) => STORY_PART_CHANGE_ID.test(changeId));
+    const resolvedStoryIds = new Set<string>();
+    for (const { changeId } of storyTargets) {
+      if (resolvedStoryIds.has(changeId)) continue;
+      const result = await this.decideStoryPart(changeId, action, lawyerAuthor);
+      if (result.status === 'applied') {
+        resolvedStoryIds.add(changeId);
+        for (const rel of result.relatedChangeIds ?? []) resolvedStoryIds.add(rel);
+      }
+    }
+    const leftAfterStory = storyTargets.length > 0 ? this.changeIds() : leftProjection;
+    const storyChangeIds = storyTargets
+      .filter(({ changeId }) => resolvedStoryIds.has(changeId) && !leftAfterStory.has(changeId))
+      .map(({ changeId }) => changeId);
+
+    const changeIds = [...bodyChangeIds, ...storyChangeIds];
     return { targets, changeIds, flaggedChangeIds };
   }
 

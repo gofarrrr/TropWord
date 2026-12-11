@@ -29,6 +29,7 @@ import {
 import { formatVerificationDisplay, trackedChangePlaceholder } from '../core/legal-audit';
 import { polishCount } from '../core/polish';
 import {
+  collapseCompanionParagraphMarks,
   collectReviewAuthors,
   filterAuditFindings,
   filterCommentThreads,
@@ -106,7 +107,7 @@ interface InspectorPanelProps {
 }
 
 export function InspectorPanel({
-  trackedChanges,
+  trackedChanges: rawTrackedChanges,
   comments,
   audit,
   activeTab,
@@ -142,6 +143,10 @@ export function InspectorPanel({
   onOpenExportModal,
   editorHasFocus = false,
 }: InspectorPanelProps) {
+  const trackedChanges = useMemo(
+    () => collapseCompanionParagraphMarks(rawTrackedChanges),
+    [rawTrackedChanges],
+  );
   const [uncontrolledScope, setUncontrolledScope] = useState<ReviewScope>('assistant');
   const [uncontrolledAuthor, setUncontrolledAuthor] = useState<string>('');
   const [uncontrolledSearch, setUncontrolledSearch] = useState<string>('');
@@ -919,7 +924,11 @@ export function InspectorPanel({
                     data-change-id={change.changeId}
                     data-selected={isSelected ? 'true' : 'false'}
                     aria-current={isSelected ? 'true' : undefined}
-                    className={`px-3 py-2.5 rounded-ui border transition-colors ${
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest('button, a, input, select, textarea')) return;
+                      onJumpToAnchor(change.anchorId, change.changeId);
+                    }}
+                    className={`px-3 py-2.5 rounded-ui border transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-surface border-edge'
                         : 'bg-paper hover:bg-surface border-rule'

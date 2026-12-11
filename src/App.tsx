@@ -50,6 +50,7 @@ export const LEAVE_REFUSED_MESSAGE = 'Nie opuszczono dokumentu: poprawek z okna 
 const FolioDocumentView = lazy(() => import('./components/FolioDocumentView').then((m) => ({ default: m.FolioDocumentView })));
 const RedlinePreviewView = lazy(() => import('./components/RedlinePreviewView').then((m) => ({ default: m.RedlinePreviewView })));
 import { TopBar, type FolioSyncBannerState } from './components/TopBar';
+import { collapseCompanionParagraphMarks } from './components/review-flow';
 import { DocumentSheet } from './components/DocumentSheet';
 import { InspectorPanel } from './components/InspectorPanel';
 import { RedlinePreviewPanel } from './components/RedlinePreviewPanel';
@@ -133,7 +134,9 @@ export default function App() {
   const [logs, setLogs] = useState<SessionLogEntry[]>([]);
 
   const [isAcceptingAllAi, setIsAcceptingAllAi] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1024,
+  );
   const [inspectorWidth, setInspectorWidth] = useState<number>(() => readInspectorWidth());
   const [isResizingInspector, setIsResizingInspector] = useState(false);
   const inspectorDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -302,6 +305,13 @@ export default function App() {
       if (active) setConnectionState(state);
     });
 
+    const onHashChange = () => {
+      if (/#.*token=[a-f0-9]+/i.test(window.location.hash)) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+
     const unsubscribeWs = hubClient.subscribeWs((event) => {
       if (!active) return;
       if (event.type === 'doc:state') {
@@ -311,7 +321,12 @@ export default function App() {
           audit: LegalAuditReport;
         };
         if (p?.model) {
-          setModel(p.model);
+          setModel((prev) => {
+            if (prev && prev.docId === p.model.docId && p.model.docRevision < prev.docRevision) {
+              setReloadNonce((n) => n + 1);
+            }
+            return p.model;
+          });
           setSnapshot(p.snapshot);
           setAudit(p.audit);
         }
@@ -370,6 +385,7 @@ export default function App() {
 
     return () => {
       active = false;
+      window.removeEventListener('hashchange', onHashChange);
       unsubscribeStatus();
       unsubscribeState();
       unsubscribeWs();
@@ -530,6 +546,8 @@ export default function App() {
       if (targetRevisionIds && targetRevisionIds.length > 0 && folioRef.current?.scrollToAnchor('', targetRevisionIds)) {
         return;
       }
+      // Non-body story changes (headers, footers, footnotes) have no body anchorId — selecting the card is enough.
+      if (!anchorId) return;
       // Fallback: scroll folio's window to the paragraph by its w14:paraId (UI: panel stays the place of decisions).
       void hubClient.paraIdMap(model.docId).then(({ paraIds }) => {
         const paraId = paraIds[anchorId];
@@ -763,7 +781,7 @@ export default function App() {
         numbers = err instanceof Error ? err.message : '';
       }
       if (!/Potwierdź usunięcie/.test(numbers)) throw new Error(numbers || 'Nie udało się usunąć wątku komentarzy.');
-      if (!window.confirm(`${numbers.replace(' Potwierdź usunięcie.', '')}. Usunąć cały wątek? Tej operacji nie można cofnąć.`)) return;
+      if (!window.confirm(`${numbers.replace(' Potwierdź usunięcie.', '').replace(/\.$/, '')}. Usunąć cały wątek? Tej operacji nie można cofnąć.`)) return;
       const out = await hubClient.deleteAssistantCommentThread(model.docId, key, true);
       setModel(out.model);
       setSnapshot(out.snapshot);
@@ -1493,6 +1511,11 @@ export default function App() {
         outlineOpen={outlineOpen}
         formattingOpen={formattingOpen}
         sidebarOpen={sidebarOpen}
+        openChangeCount={
+          redlinePreview
+            ? redlinePreview.trackedChanges.length
+            : collapseCompanionParagraphMarks(snapshot.trackedChanges).length
+        }
         isDarkTheme={isDarkTheme}
         onOpenDocPicker={async () => {
           await refreshWorkspaceList();

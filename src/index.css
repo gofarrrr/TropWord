@@ -407,7 +407,7 @@
 
   /* TropWord day/night wordmark (pattern from trop-v2/src/brand.ts) */
   .tropword-logo {
-    height: 22px;
+    height: 24px;
     width: auto;
     display: block;
     background: transparent;
@@ -448,11 +448,13 @@
   /* Resizable right inspector pane + invisible 8px splitter handle (ported from trop-v2) */
   .inspector-pane {
     width: 100%;
+    height: clamp(220px, 42%, 400px);
   }
 
   @media (min-width: 1024px) {
     .inspector-pane {
       width: var(--inspector-width, 344px);
+      height: auto;
     }
   }
 
@@ -657,6 +659,16 @@
 
 :root[data-theme="dark"] .lexdocx-folio .layout-page {
   box-shadow: 0 2px 18px rgb(0 0 0 / 50%);
+}
+
+/* Keep Folio's hover author tooltip centered & gracefully truncated near the right margin of A4 pages */
+.lexdocx-folio .docx-insertion[data-change-author]:hover::after,
+.lexdocx-folio .docx-deletion[data-change-author]:hover::after {
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .doc-prose {

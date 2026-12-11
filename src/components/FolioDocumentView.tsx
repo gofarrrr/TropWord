@@ -471,7 +471,7 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
     const available = width - outlineWidth - commentsWidth;
     if (available >= 836) return 1;
     const raw = (available - 36) / 794;
-    return Math.max(0.7, Math.min(1, Math.floor(raw * 20) / 20));
+    return Math.max(0.6, Math.min(1, Math.floor(raw * 20) / 20));
   }, [outlineOpen, commentsSidebarOpen]);
 
   const applyAutoFitZoom = useCallback(() => {

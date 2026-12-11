@@ -41,16 +41,23 @@ for (const engine of ENGINES) {
     assert.equal(snapshot.anchors.some((anchor) => anchor.visibleText.includes('OBCA-')), false, 'the editing tools of MCP address the main text only: no anchor in a header, footer or footnote');
   });
 
-  test(`[${engine}] R4g D4 a decision on a change in a header: applied by the old engine, refused plainly by folio`, async (t) => {
+  test(`[${engine}] R4g D4 a decision on changes in a header, footer and footnote is applied cleanly by both engines`, async (t) => {
     const c = await openCase(engine, 'umowa-lo', undefined, await withForeignChangesOutsideBody());
     t.after(c.cleanup);
-    const header = (await inspect(c)).trackedChanges.find((change) => (change as unknown as { partName?: string }).partName === 'word/header1.xml')!;
-    const out = await c.hub.resolveChange(c.docId, header.changeId, 'accept');
-    if (engine === 'ooxml') {
-      assert.equal(out.result.status, 'applied');
-    } else {
-      assert.equal(out.result.status, 'rejected');
-      assert.match(out.result.reason ?? '', /leży w nagłówku, stopce lub przypisie, a silnik folio rozstrzyga takie zmiany tylko w Wordzie/);
-    }
+    const changes = (await inspect(c)).trackedChanges as Array<{ changeId: string; partName?: string }>;
+    const header = changes.find((change) => change.partName === 'word/header1.xml')!;
+    const footer = changes.find((change) => change.partName === 'word/footer1.xml')!;
+    const footnote = changes.find((change) => change.partName === 'word/footnotes.xml')!;
+
+    const outHeader = await c.hub.resolveChange(c.docId, header.changeId, 'accept');
+    assert.equal(outHeader.result.status, 'applied', outHeader.result.reason);
+    const outFooter = await c.hub.resolveChange(c.docId, footer.changeId, 'reject');
+    assert.equal(outFooter.result.status, 'applied', outFooter.result.reason);
+    const outFootnote = await c.hub.resolveChange(c.docId, footnote.changeId, 'accept');
+    assert.equal(outFootnote.result.status, 'applied', outFootnote.result.reason);
+
+    // Once all 3 foreign story changes are resolved, clean export succeeds
+    const clean = await c.hub.exportForClient(c.docId, 'clean', NAME);
+    assert.equal(clean.leakAudit.passed, true);
   });
 }

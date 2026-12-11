@@ -4,7 +4,7 @@ Przewodnik po programie dla prawnika: jak uruchomić **TropWord** (dawna nazwa r
 
 > **Dokument żywy.** Opisuje funkcje programu w obecnym stanie. Każda zmiana w kodzie wpływająca na sposób obsługi (przycisk, zakładka, skrót, eksport, komunikat) wymaga aktualizacji tej instrukcji w tej samej gałęzi (zasada zapisana w `AGENTS.md`).
 >
-> Ostatnia aktualizacja: 2026-12-10 (Etap 1–3 — Agent-First UX, rodzina Trop i ergonomia recenzji: znak `tropWord` i emblemat `tW`, paleta szarości i barw P3 Tropa bez bursztynu, przełącznik motywu jasny/ciemny, przeciągana szerokość prawego panelu `320–560 px`, górny pasek `48 px` ze scalonym wskaźnikiem zapisu, pigułką trybu pracy `Recenzja ▾` / `Własny projekt ▾`, przełącznikami `Konspekt` (`⌘\`) i `Aa Formatuj` (`⌘⌥R`) oraz menu `⋯`; pływająca pigułka kanwy `💬 / 👁 / 100%`; dwukierunkowa synchronizacja karta ↔ zmiana na kartce A4 z niebieskim obrysem aktywnej zmiany, kliknięciem na kartce i podpowiedzią wyjścia `Esc`; spokojna karta zakończenia recenzji `Gotowe → Audyt → Eksport`; zwijana sekcja wyboru wątków komentarzy i automatyczne przewijanie do blokady eksportu czystego w oknie `Eksportuj dla klienta`; paleta poleceń `⌘K` oraz bezprzesunięciowy toast potwierdzeń).
+> Ostatnia aktualizacja: 2026-12-11 (Etap 1–3 + ergonomia węższych okien i rozstrzyganie zmian w nagłówkach, stopkach i przypisach: pełne **Przyjmij / Odrzuć** — pojedyncze i zbiorcze — również dla zmian śledzonych w nagłówkach, stopkach i przypisach; responsywny start ze zwiniętym panelem i licznikiem `◫ N` na oknach `< 1024 px` oraz ograniczoną wysokością dolnego panelu `42%`; wyrównane logo `tropWord` `4× Retina`; dwukierunkowa synchronizacja karta ↔ zmiana na kartce A4; karta zakończenia recenzji `Gotowe → Audyt → Eksport`; zwarty modal `Eksportuj dla klienta`).
 
 Jeśli szukasz procedury krok po kroku („co zrobić, gdy klient przyśle dokument czysty, z poprawkami albo zmieniony po cichu”), zobacz osobną ściągę: **[Procedura pracy z dokumentem od klienta](procedura-pracy.md)**. Ta instrukcja służy jako przewodnik „co gdzie jest i jak działa”.
 
@@ -98,7 +98,7 @@ Okno TropWord stawia w centrum kartkę A4 dokumentu i prawy panel recenzji: nad 
 | **Eksportuj** | Główny przycisk akcji: otwiera okno **„Eksportuj dla klienta”** do generowania pliku dla drugiej strony (`.klient.docx`), wersji czystej (`.final.docx`) oraz pliku PDF (`.final.pdf`). |
 | **Menu `⋯` (Więcej akcji)** | Grupuje rzadsze i konfiguracyjne polecenia: **Zapisz kopię (`⌘S`)**, **Połączenie z asystentem** (z kropką stanu połączenia MCP — diagnostyka, historia wywołań i konfiguracja dla Claude Desktop, Codex i T3 Code), przełącznik **Tryb pracy**, **Polecenia (`⌘K`)** oraz **Skróty klawiaturowe (`?`)**. |
 | **Przełącznik motywu (`☽` / `☀`)** | Przełącza wygląd interfejsu między trybem jasnym i ciemnym (zapisywany lokalnie w `trop:theme`; dostępny także w palecie poleceń `⌘K`). Sama kartka dokumentu A4 pozostaje zawsze białym papierem z czarnym drukiem w obu trybach. |
-| **Ikona zwijania panelu (`◫`)** | Zwija lub rozwija prawy panel boczny („Zwiń panel boczny” / „Rozwiń panel boczny”). Szerokość otwartego panelu można też płynnie zmienić na szerokich ekranach, przeciągając jego lewą krawędź (`320–560 px`, dwuklik przywraca domyślne `344 px`). |
+| **Ikona zwijania panelu (`◫`)** | Zwija lub rozwija prawy panel boczny („Zwiń panel boczny” / „Rozwiń panel boczny”; gdy panel jest zwinięty i w dokumencie są otwarte zmiany, obok ikony wyświetla się ich liczba). Na węższych oknach poniżej `1024 px` (np. w panelu podglądu T3 Code) panel startuje domyślnie zwinięty, aby tekst umowy był od razu w pełni widoczny, a po rozwinięciu otwiera się w dolnej części okna (`42%` wysokości), nie zasłaniając kartki. Na szerokich ekranach szerokość prawego panelu można płynnie zmienić, przeciągając jego lewą krawędź (`320–560 px`, dwuklik przywraca domyślne `344 px`). |
 
 ### Pigułka na kanwie i pasek formatowania na żądanie
 
@@ -180,9 +180,9 @@ Każda otwarta zmiana w prawym panelu ma własną kartę zawierającą:
 
 ### Przyjmowanie wszystkich zmian Asystenta
 
-Przycisk **„Przyjmij zmiany Asystenta (N)”** w prawym panelu akceptuje kolejno propozycje Asystenta w treści głównej i tabelach.
+Przycisk **„Przyjmij zmiany Asystenta (N)”** w prawym panelu akceptuje kolejno propozycje Asystenta w treści głównej, tabelach oraz w nagłówkach, stopkach i przypisach.
 - Zmiany oznaczone jako **„do sprawdzenia”** (np. z niezweryfikowanym przepisem lub orzeczeniem) są **celowo pomijane** — musisz je rozstrzygnąć pojedynczo po sprawdzeniu podstawy prawnej.
-- Zmiany znajdujące się w nagłówku, stopce albo przypisie są w trybie folio oznaczone na karcie wyraźną informacją, że można je rozstrzygnąć wyłącznie w Wordzie (bez aktywnych przycisków **Przyjmij** / **Odrzuć**), i nie są wliczane do licznika przycisku **„Przyjmij zmiany Asystenta (N)”**. Każda odmowa rozstrzygnięcia zmiany wyświetla się jako czerwony komunikat błędu.
+- Zmiany śledzone w nagłówku, stopce albo przypisie można rozstrzygać pojedynczo (**Przyjmij** / **Odrzuć**) i zbiorczo bezpośrednio w TropWord (zarówno w prawym panelu, jak i w oknie blokady eksportu czystego). Jedynie rzadkie zmiany strukturalne (np. pole rozpięte między różnymi autorami) wyświetlają wyraźną przyczynę blokady bez aktywnych przycisków, a każda odmowa rozstrzygnięcia zmiany wyświetla się jako czerwony komunikat błędu.
 
 ### Porównaj wersje (redline)
 
@@ -276,7 +276,7 @@ Przyciski kategorii (**Wszystkie**, **Definicje**, **Odesłania**, **Cytowania**
 ### Ograniczenia edycji w oknie
 
 - **Treść główna i tabele** są w pełni edytowalne bezpośrednio na kartce.
-- **Nagłówki, stopki i przypisy są tylko do odczytu.** Dwuklik na nagłówku, stopce lub przypisie nie otwiera edycji i podświetla wskazówkę nad paskiem formatowania na czerwono. Aby zmienić treść nagłówka, stopki lub przypisu (albo rozstrzygnąć w nich zmiany śledzone), edytuj oryginał w zewnętrznym edytorze przed otwarciem w TropWord.
+- **Nagłówki, stopki i przypisy są tylko do odczytu dla ręcznego pisania.** Dwuklik na nagłówku, stopce lub przypisie nie otwiera edycji tekstu i podświetla wskazówkę nad paskiem formatowania na czerwono (aby dopisać nową treść nagłówka, stopki lub przypisu, edytuj oryginał w zewnętrznym edytorze przed otwarciem w TropWord). Natomiast **istniejące zmiany śledzone** w nagłówkach, stopkach i przypisach możesz już normalnie przyjmować i odrzucać bezpośrednio w prawym panelu TropWord oraz w oknie eksportu czystego.
 - **Lista punktowana** jest wyłączona — zamiast niej korzystaj z **Listy numerowanej** (wpisanie `- ` lub `* ` na początku akapitu wstawia zwykły znak myślnika/gwiazdki ze spacją zamiast automatycznego punktora).
 - **Gdy w trakcie Twojego pisania napłyną zmiany Asystenta:** wpisane znaki są chwilowo buforowane (pasek statusu pokazuje *„Wczytywanie zmian Asystenta… To, co teraz wpiszesz, pojawi się w tekście zaraz po wczytaniu”*) i dopisywane automatycznie po wczytaniu. Jeśli akapit, w którym pisałeś, zniknął albo zmienił się tak, że nie można bezpiecznie wstawić tekstu w to samo miejsce, program nie wpisuje go w przypadkowym miejscu — pokazuje go w czerwonym pasku do skopiowania.
 

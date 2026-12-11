@@ -96,11 +96,11 @@ export const UNKNOWN_EDITING_MESSAGE =
 
 /** R3n D3b: the assistant's operation targets the paragraph in which the lawyer is writing (owner decision D3). */
 export function caretParagraphMessage(anchorIds: readonly string[]): string {
-  return `nie zastosowano: prawnik ma kursor w ${anchorIds.length === 1 ? 'akapicie' : 'akapitach'} ${anchorIds.join(', ')}, których dotyczy ta operacja, i może w ${anchorIds.length === 1 ? 'nim' : 'nich'} właśnie pisać (okno zgłosiło akapit z kursorem w odpowiedzi na prośbę o zapis przed operacją); dokument się nie zmienił. Zaproponuj zmianę w innym akapicie albo spróbuj ponownie, gdy prawnik przejdzie do innego akapitu.`;
+  return `nie zastosowano: prawnik ma kursor w ${anchorIds.length === 1 ? 'akapicie' : 'akapitach'} ${anchorIds.join(', ')}, ${anchorIds.length === 1 ? 'którego' : 'których'} dotyczy ta operacja, i może w ${anchorIds.length === 1 ? 'nim' : 'nich'} właśnie pisać (okno zgłosiło akapit z kursorem w odpowiedzi na prośbę o zapis przed operacją); dokument się nie zmienił. Zaproponuj zmianę w innym akapicie albo spróbuj ponownie, gdy prawnik przejdzie do innego akapitu.`;
 }
 
 export function editingFragmentMessage(anchorIds: readonly string[]): string {
-  return `nie zastosowano: prawnik ma w oknie TropWord niezapisane poprawki w ${anchorIds.length === 1 ? 'akapicie' : 'akapitach'} ${anchorIds.join(', ')}, których dotyczy ta operacja (okno zgłosiło je w odpowiedzi na prośbę o zapis przed operacją); dokument się nie zmienił. Spróbuj ponownie, gdy prawnik zapisze poprawki.`;
+  return `nie zastosowano: prawnik ma w oknie TropWord niezapisane poprawki w ${anchorIds.length === 1 ? 'akapicie' : 'akapitach'} ${anchorIds.join(', ')}, ${anchorIds.length === 1 ? 'którego' : 'których'} dotyczy ta operacja (okno zgłosiło je w odpowiedzi na prośbę o zapis przed operacją); dokument się nie zmienił. Spróbuj ponownie, gdy prawnik zapisze poprawki.`;
 }
 
 /**

@@ -39,6 +39,7 @@ interface TopBarProps {
   outlineOpen?: boolean;
   formattingOpen?: boolean;
   sidebarOpen: boolean;
+  openChangeCount?: number;
   isDarkTheme?: boolean;
   onOpenDocPicker: () => void;
   onChangeMode: (mode: WorkMode) => void;
@@ -119,6 +120,7 @@ export function TopBar({
   outlineOpen = false,
   formattingOpen = false,
   sidebarOpen,
+  openChangeCount = 0,
   isDarkTheme,
   onOpenDocPicker,
   onChangeMode,
@@ -191,14 +193,14 @@ export function TopBar({
           <img
             src={logoDataUri}
             alt="TropWord"
-            width={Math.round(logoDimensions.width / 2)}
+            width={Math.round(logoDimensions.width / 4)}
             height={24}
             className="tropword-logo tropword-logo-day"
           />
           <img
             src={lightLogoDataUri}
             alt="TropWord"
-            width={Math.round(logoDimensions.width / 2)}
+            width={Math.round(logoDimensions.width / 4)}
             height={24}
             className="tropword-logo tropword-logo-night"
           />
@@ -376,7 +378,7 @@ export function TopBar({
             <span className="font-serif text-[13px] font-semibold leading-none" aria-hidden="true">
               Aa
             </span>
-            <span className="hidden sm:inline">Formatuj</span>
+            <span className="hidden lg:inline">Formatuj</span>
           </button>
         )}
 
@@ -567,13 +569,26 @@ export function TopBar({
           type="button"
           onClick={onToggleSidebar}
           aria-label={sidebarOpen ? 'Zwiń panel boczny' : 'Rozwiń panel boczny'}
-          title={sidebarOpen ? 'Zwiń panel boczny' : 'Rozwiń panel boczny'}
-          className="inline-flex items-center justify-center w-8 h-8 action-ghost transition-colors shrink-0"
+          title={
+            sidebarOpen
+              ? 'Zwiń panel boczny'
+              : openChangeCount > 0
+                ? `Rozwiń panel boczny (otwarte zmiany: ${openChangeCount})`
+                : 'Rozwiń panel boczny'
+          }
+          className={`inline-flex items-center justify-center h-8 action-ghost transition-colors shrink-0 ${
+            !sidebarOpen && openChangeCount > 0 ? 'gap-1 px-2' : 'w-8'
+          }`}
         >
           {sidebarOpen ? (
             <PanelRightClose className="w-4 h-4" aria-hidden="true" />
           ) : (
-            <PanelRightOpen className="w-4 h-4" aria-hidden="true" />
+            <>
+              <PanelRightOpen className="w-4 h-4" aria-hidden="true" />
+              {openChangeCount > 0 && (
+                <span className="font-mono text-meta tabular-nums leading-none">{openChangeCount}</span>
+              )}
+            </>
           )}
         </button>
       </div>

@@ -10,6 +10,7 @@ import type { CommentThread, LegalAuditReport, TrackedChangeSummary } from '../c
 import { LexDocxHubService } from '../hub/hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 import { buildActiveRevisionStyleCss, FOLIO_NON_BODY_SELECTOR } from './active-revision-style';
+import { collapseCompanionParagraphMarks } from './review-flow';
 import { ExportClientModal } from './ExportClientModal';
 import { InspectorPanel, type ReviewHandoffExportInfo } from './InspectorPanel';
 
@@ -306,4 +307,87 @@ test('Stage 3 #3 & #1b: InspectorPanel renders calm review-handoff-card only for
     }),
   );
   assert.equal(blurredHtml.includes('data-testid="editor-focus-hint"'), false);
+});
+
+test('Hill-climb regression: collapseCompanionParagraphMarks hides redundant empty paragraph-mark card when sibling insert_paragraph exists, while keeping standalone marks', () => {
+  const insertedPara: TrackedChangeSummary = makeChange('chg_15', {
+    author: 'Asystent',
+    anchorId: 'p_013',
+    kind: 'insert_paragraph',
+    oldText: '',
+    newText: '3. Łączna odpowiedzialność…',
+    needsVerification: true,
+  });
+  const companionMark: TrackedChangeSummary = makeChange('part:word/document.xml:w:ins:14', {
+    author: 'Asystent',
+    anchorId: 'p_013',
+    kind: 'edit',
+    oldText: '',
+    newText: '',
+    needsVerification: false,
+  });
+  const standaloneMark: TrackedChangeSummary = makeChange('part:word/document.xml:w:ins:99', {
+    author: 'mec. Anna Nowak',
+    anchorId: 'p_007',
+    kind: 'edit',
+    oldText: '',
+    newText: '',
+  });
+
+  const collapsed = collapseCompanionParagraphMarks([insertedPara, companionMark, standaloneMark]);
+  assert.deepEqual(
+    collapsed.map((c) => c.changeId),
+    ['chg_15', 'part:word/document.xml:w:ins:99'],
+  );
+});
+
+test('Hill-climb P0 regression: demo .docx uses standard OOXML /word/people.xml ContentType and passes Porównaj wersje', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-p0-compare-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  t.after(() => hub.close());
+  await hub.ensureSampleContracts();
+
+  const demoBytes = fs.readFileSync(path.join(dir, 'Umowa_wspolpracy_IT_2026.docx'));
+  const zip = await JSZip.loadAsync(demoBytes);
+  const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+  assert.ok(
+    contentTypes.includes('PartName="/word/people.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml"'),
+    'expected standard OpenXML ContentType for /word/people.xml',
+  );
+  assert.equal(
+    contentTypes.includes('vnd.ms-word.people+xml'),
+    false,
+    'must not emit invalid vnd.ms-word.people+xml ContentType',
+  );
+
+  const cmp = await hub.compareWorkspaceDocuments({
+    left: 'Umowa_wspolpracy_IT_2026.docx',
+    right: 'Umowa_NDA_Kancelaria.docx',
+    openChanges: { left: 'accept', right: 'accept' },
+  });
+  assert.equal(cmp.ok, true, cmp.ok ? '' : `compareWorkspaceDocuments failed: ${cmp.code}: ${cmp.reason}`);
+  assert.ok(fs.existsSync(cmp.outputPath), 'expected generated redline .docx on disk');
+});
+
+test('Hill-climb P1 regression: hubClient.editorSave maps HTTP 400 deterministic refusals to rejected (no retry throw)', async (t) => {
+  const { hubClient } = await import('../api/hub-client');
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: 'Edycja w obrębie cudzej zmiany jest zabroniona.', docRevision: 7 }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  const outcome = await hubClient.editorSave('doc_1', 6, new ArrayBuffer(8));
+  assert.equal(outcome.status, 'rejected');
+  if (outcome.status === 'rejected') {
+    assert.equal(outcome.docRevision, 7);
+    assert.match(outcome.reason, /cudzej zmiany/i);
+  }
 });

@@ -86,7 +86,7 @@ test('M8 lawyer-facing sentences use plain Polish and the right plural', async (
 
   const emptyPanel = inspector([], 'changes');
   assert.equal(/propose_|MCP/.test(emptyPanel), false);
-  assert.match(emptyPanel, /nowa propozycja jeszcze nie wpłynęła/);
+  assert.match(emptyPanel, /Brak otwartych propozycji zmian/);
   for (const [count, form] of [[1, 'otwarty'], [2, 'otwarte'], [5, 'otwartych'], [12, 'otwartych'], [22, 'otwarte']] as const) {
     const html = inspector(Array.from({ length: count }, (_, index) => comment(`c_${index}`)), 'changes');
     assert.match(html, new RegExp(`Komentarze \\(${count} ${form}\\)`));

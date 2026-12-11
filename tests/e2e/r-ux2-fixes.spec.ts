@@ -227,7 +227,7 @@ test('R-UX2 #4: Przywróć oryginał immediately refreshes the Folio view', asyn
   }
 });
 
-test('R-UX2 #5: Footnote and header cards in folio mode explain Word-only resolution, omit active buttons, exclude from bulk count, and show refusals as errors', async ({ page }) => {
+test('R-UX2 #5: Footnote and header cards in folio mode are actionable, included in bulk count, resolvable live, and hub refusals show as red error banners', async ({ page }) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-e2e-rux2-story-'));
   const zip = await JSZip.loadAsync(fs.readFileSync(path.join(root, 'tests', 'fixtures', 'edytor', 'umowa-lo.docx')));
 
@@ -258,31 +258,26 @@ test('R-UX2 #5: Footnote and header cards in folio mode explain Word-only resolu
     await openAndWait(page, hub.launchUrl);
     await expect(page.locator('[data-change-id]')).toHaveCount(2, { timeout: 15_000 });
 
-    // Bulk Assistant accept button counts ONLY the 1 body change, excluding Przypis
-    await expect(page.getByRole('button', { name: 'Przyjmij zmiany Asystenta (1)' })).toBeVisible();
+    // Bulk Assistant accept button includes BOTH body change AND Przypis
+    await expect(page.getByRole('button', { name: 'Przyjmij zmiany Asystenta (2)' })).toBeVisible();
 
-    // Footnote card has NO Przyjmij / Odrzuć buttons and explains Word-only resolution
+    // Footnote card has active Przyjmij / Odrzuć buttons and accepts cleanly via keyboard 'a'
     const footnoteCard = page.locator('[data-change-id]').filter({ hasText: 'Przypis' });
     await expect(footnoteCard).toHaveCount(1);
-    await expect(footnoteCard.getByRole('button', { name: 'Przyjmij' })).toHaveCount(0);
-    await expect(footnoteCard.getByRole('button', { name: 'Odrzuć' })).toHaveCount(0);
-    await expect(footnoteCard).toContainText(/Word/i);
+    await expect(footnoteCard.getByRole('button', { name: 'Przyjmij' })).toBeVisible();
+    await expect(footnoteCard.getByRole('button', { name: 'Odrzuć' })).toBeVisible();
 
-    // Pressing J selects the footnote card; pressing A shows an ERROR (red) notice banner
     await page.keyboard.press('j');
     await expect(footnoteCard).toHaveAttribute('data-selected', 'true');
     await page.keyboard.press('a');
-    const notice = page.locator('[role="status"]').filter({ hasText: /Word/i });
-    await expect(notice).toBeVisible();
-    await expect(notice).toHaveClass(/bg-danger-soft/);
+    await expect(footnoteCard).toHaveCount(0, { timeout: 15_000 });
 
-    // Switching to Wszystkie shows the foreign header card without active buttons and with Word explanation
-    await page.getByRole('button', { name: /Wszystkie \(3\)/ }).click();
+    // Switching to Wszystkie shows the foreign header card with active Przyjmij / Odrzuć buttons and rejects cleanly
+    await page.getByRole('button', { name: /Wszystkie \(2\)/ }).click();
     const headerCard = page.locator('[data-change-id]').filter({ hasText: 'Nagłówek' });
     await expect(headerCard).toHaveCount(1);
-    await expect(headerCard.getByRole('button', { name: 'Przyjmij' })).toHaveCount(0);
-    await expect(headerCard.getByRole('button', { name: 'Odrzuć' })).toHaveCount(0);
-    await expect(headerCard).toContainText(/Word/i);
+    await headerCard.getByRole('button', { name: 'Odrzuć' }).click();
+    await expect(headerCard).toHaveCount(0, { timeout: 15_000 });
 
     // Direct hub refusal from resolveChange (accept/reject) must render as ERROR banner (bg-danger-soft), never green
     await page.route('**/api/documents/*/changes/*/accept', async (route) => {

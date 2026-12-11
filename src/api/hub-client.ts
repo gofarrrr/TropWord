@@ -285,7 +285,13 @@ class HubApiClient {
     });
     const data = await res.json().catch(() => ({}));
     if (res.status === 409) return { status: 'stale', docRevision: Number(data.docRevision), reason: String(data.error) };
-    if (res.status === 422) return { status: 'rejected', docRevision: Number(data.docRevision), reason: String(data.error) };
+    if (res.status === 400 || res.status === 422) {
+      return {
+        status: 'rejected',
+        docRevision: Number.isFinite(Number(data.docRevision)) ? Number(data.docRevision) : baseRevision,
+        reason: String(data.error || 'Nie udało się zapisać poprawek z okna.'),
+      };
+    }
     if (!res.ok) throw new Error(data.error || 'Nie udało się zapisać poprawek z okna.');
     return data as EditorSaveOutcome;
   }
