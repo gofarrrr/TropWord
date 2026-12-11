@@ -25,6 +25,11 @@ Lokalne, w 100% offline narzędzie open-source (dawna nazwa robocza: *LexDocx*) 
 - Instrukcja obsługi (mapa ekranu, przyciski, filtry, skróty i komunikaty): **[docs/instrukcja-obslugi.md](docs/instrukcja-obslugi.md)**
 - Standard szablonów i typografii (**Legal Design v0**): **[docs/legal-design.md](docs/legal-design.md)**
 
+## Jak o tym myśleć (2 foldery, 2 okna)
+1. **Folder programu (`TropWord`)** — ściągasz z GitHuba **raz** (np. do `~/Apps/TropWord`) i raz budujesz (`npm ci && npm run build`). Nigdy nie trzymasz w nim spraw ani dokumentów klientów.
+2. **Folder Twoich spraw (np. `~/Sprawy/Klient-X`)** — Twój zwykły folder na dysku z plikami `.docx`. TropWord otwiera wskazany katalog (`--workspace`), nigdy nie nadpisuje oryginałów i zapisuje pliki wynikowe obok nich.
+3. **Dwa okna obok siebie:** po jednej stronie Twój czat AI (Claude Desktop, Codex, Claude Code, T3 Code) podpięty przez MCP, po drugiej okno **TropWord** w przeglądarce (`127.0.0.1`, 100% lokalnie). Piszesz z AI, na żywo widzisz prawdziwe **Track Changes** i komentarze, klikasz **Przyjmij / Odrzuć**, robisz **Audyt** i eksportujesz gotowy plik dla klienta.
+
 ## Szybki start (Node.js 24+)
 ```bash
 git clone https://github.com/gofarrrr/TropWord.git
@@ -110,6 +115,11 @@ Projekt **TropWord** jest udostępniany na licencji **[Apache License 2.0](LICEN
 ## English Overview
 
 **TropWord** (formerly *LexDocx*) is a 100% offline, open-source `.docx` workbench for lawyers combining a loopback-only **HTTP + WebSocket Hub**, a multi-client **MCP (`stdio`) server**, and a paginated browser editor with native Word **Track Changes** (including headers, footers, and footnotes), comments, `.redline.docx` comparison, deterministic legal checks, **Legal Design v0** starter `.docx` templates (zero PDF font warnings), and safe client export (`X.klient.docx`, `X.final.docx`, `X.final.pdf`).
+
+### How It Works (Two Folders, Two Windows)
+1. **Program folder (`TropWord`)** — cloned and built **once** (`npm ci && npm run build`). Keep no client files here.
+2. **Your case folder (e.g., `~/Cases/Client-X`)** — your normal `.docx` folder passed via `--workspace`. Originals stay read-only; working copies and client exports are written alongside them.
+3. **Two windows side by side** — your AI assistant (Claude Desktop, Codex, Claude Code, T3 Code) connected via MCP, and **TropWord** open locally in your browser (`127.0.0.1`) showing live Track Changes, comments, audit, and export.
 
 ### Quick Start (Node.js 24+)
 ```bash

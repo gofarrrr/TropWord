@@ -10,9 +10,11 @@ Jeśli szukasz procedury krok po kroku („co zrobić, gdy zaczynasz nowy dokume
 
 ---
 
-## 1. Uruchamianie programu
+## 1. Jak o tym myśleć i jak uruchomić program
 
-TropWord działa wyłącznie lokalnie na Twoim komputerze (bez internetu, bez wysyłania umów na zewnątrz). Uruchamia lokalny **Hub**, który jednocześnie obsługuje okno w przeglądarce oraz połączenie z asystentem AI (MCP).
+TropWord działa wyłącznie lokalnie na Twoim komputerze (bez internetu, bez wysyłania umów na zewnątrz). Najprościej myśleć o nim jak o **dwóch oddzielnych folderach** i **dwóch oknach obok siebie**:
+- **Folder programu (`TropWord`)** — ściągasz z GitHuba i budujesz **raz** (`npm ci && npm run build`). Nigdy nie zapisujesz w nim żadnych umów ani danych klientów.
+- **Folder Twojej sprawy (`<katalog-spraw>`, np. `~/Sprawy/Klient-X`)** — Twój zwykły folder z plikami `.docx` na dysku. TropWord uruchamia lokalny **Hub** wskazany na ten folder, nie zmienia oryginałów (`X.docx`) i obsługuje jednocześnie okno w przeglądarce oraz połączenie z Twoim czatem AI przez MCP.
 
 ### Pierwsze uruchomienie i jednorazowy adres
 
@@ -44,12 +46,12 @@ Jak działa jednorazowy adres `#token=…`:
 Gdy Hub już działa i chcesz uzyskać świeży jednorazowy adres dla nowej przeglądarki lub panelu, użyj polecenia:
 
 ```bash
-lex-docx-mcp --print-url --no-open
+tropword --print-url --no-open
 ```
 
-(Jeżeli nie uruchamiano `npm link`, wywołaj pełną ścieżką: `node <katalog-lexdocx>/bin/lex-docx-mcp.mjs --print-url --no-open`.)
+(Jeżeli nie uruchamiano `npm link`, wywołaj pełną ścieżką: `node <katalog-TropWord>/bin/lex-docx-mcp.mjs --print-url --no-open`; działa też zgodny wstecznie alias `lex-docx-mcp`.)
 
-> **Uwaga na `--no-open`:** jeśli pominiesz przełącznik `--no-open`, polecenie `lex-docx-mcp --print-url` samo otworzy wygenerowany adres w domyślnej przeglądarce. To natychmiast zużyje jednorazowy token — zanim zdążysz wkleić adres w inne miejsce. Gdy chcesz adres skopiować i wkleić ręcznie, **zawsze** dodawaj `--no-open`.
+> **Uwaga na `--no-open`:** jeśli pominiesz przełącznik `--no-open`, polecenie `tropword --print-url` samo otworzy wygenerowany adres w domyślnej przeglądarce. To natychmiast zużyje jednorazowy token — zanim zdążysz wkleić adres w inne miejsce. Gdy chcesz adres skopiować i wkleić ręcznie, **zawsze** dodawaj `--no-open`.
 
 ### Praca w panelu T3 Code, w Chrome i na dwóch monitorach
 
