@@ -1077,6 +1077,50 @@ export class LexDocxHubService {
   }
 
   /**
+   * Creates a new clean `.docx` file from a built-in TropWord Legal Design v0 template,
+   * never overwrites existing files, and opens it directly in `draft` (`Własny projekt`) mode.
+   */
+  async createDocumentFromTemplate(input: {
+    fileName: string;
+    template: import('../core/document-templates').DocumentTemplateId;
+    fontPreset?: import('../core/document-templates').DocumentFontPreset;
+  }) {
+    const {
+      DOCUMENT_TEMPLATES,
+      DOCUMENT_FONT_PRESETS,
+      generateTemplateDocxBuffer,
+    } = await import('../core/document-templates');
+
+    const validTemplate = DOCUMENT_TEMPLATES.find((t) => t.id === input.template);
+    if (!validTemplate) {
+      throw new Error('Nieznany szablon nowego dokumentu.');
+    }
+    const fontPreset = input.fontPreset ?? 'calibri';
+    if (!DOCUMENT_FONT_PRESETS.some((f) => f.id === fontPreset)) {
+      throw new Error('Nieznany profil czcionki nowego dokumentu.');
+    }
+
+    const rawName = (input.fileName || '').trim() || validTemplate.defaultFileName;
+    const withExt = rawName.toLowerCase().endsWith('.docx') ? rawName : `${rawName}.docx`;
+    const bytes = await generateTemplateDocxBuffer({
+      template: validTemplate.id,
+      fontPreset,
+      author: this.defaultAuthor,
+      title: withExt.replace(/\.docx$/i, '').replace(/[_-]+/g, ' '),
+    });
+    const saved = await this.saveUploadedDocx(withExt, Buffer.from(bytes), { overwrite: false });
+    const opened = await this.openDocument(saved.relativePath, 'draft');
+    return {
+      file: saved,
+      docId: opened.docId,
+      model: opened.model,
+      snapshot: opened.snapshot,
+      audit: opened.audit,
+      logs: this.getSessionLogs(opened.docId),
+    };
+  }
+
+  /**
    * Serializes all mutations per docId in strict FIFO order (PRD §3).
    */
   private enqueueForDoc<T>(docId: string, task: () => Promise<T>): Promise<T> {

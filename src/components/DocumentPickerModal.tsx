@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Eye, FileText, GitCompareArrows, RotateCcw, Upload, X } from 'lucide-react';
+import { Eye, FilePlus2, FileText, GitCompareArrows, RotateCcw, Upload, X } from 'lucide-react';
 import type { RedlineFileSummary, WorkspaceFileSummary } from '../core/types';
 
 interface DocumentPickerModalProps {
@@ -12,6 +12,7 @@ interface DocumentPickerModalProps {
   onOpenFile: (relativePath: string) => Promise<void>;
   onOpenRedlinePreview?: (relativePath: string) => Promise<void>;
   onUploadFile: (file: File) => Promise<void>;
+  onNewDocument?: () => void;
   onResetCurrent: () => Promise<void>;
 }
 
@@ -25,6 +26,7 @@ export function DocumentPickerModal({
   onOpenFile,
   onOpenRedlinePreview,
   onUploadFile,
+  onNewDocument,
   onResetCurrent,
 }: DocumentPickerModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -177,7 +179,19 @@ export function DocumentPickerModal({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-rule">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onNewDocument && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="doc-picker-new-doc"
+                  onClick={onNewDocument}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-label font-medium action-primary transition-colors"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Nowy dokument</span>
+                </button>
+              )}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -189,7 +203,9 @@ export function DocumentPickerModal({
                 type="button"
                 disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-label font-medium action-primary transition-colors"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-label font-medium transition-colors ${
+                  onNewDocument ? 'action-secondary' : 'action-primary'
+                }`}
               >
                 <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Wgraj własny plik .docx</span>

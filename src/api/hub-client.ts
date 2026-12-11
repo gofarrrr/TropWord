@@ -372,6 +372,21 @@ class HubApiClient {
     return data;
   }
 
+  async createDocument(input: {
+    fileName: string;
+    template: import('../core/document-templates').DocumentTemplateId;
+    fontPreset: import('../core/document-templates').DocumentFontPreset;
+  }): Promise<ActiveSessionPayload> {
+    const res = await this.authedFetch('/api/workspace/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Nie udało się utworzyć nowego dokumentu.');
+    return data as ActiveSessionPayload;
+  }
+
   async uploadDocx(file: File): Promise<ActiveSessionPayload> {
     const buf = await file.arrayBuffer();
     const res = await fetch('/api/workspace/upload', {

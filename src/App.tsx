@@ -57,6 +57,7 @@ import { RedlinePreviewPanel } from './components/RedlinePreviewPanel';
 import { ExportClientModal } from './components/ExportClientModal';
 import { McpConnectModal } from './components/McpConnectModal';
 import { DocumentPickerModal } from './components/DocumentPickerModal';
+import { NewDocumentModal } from './components/NewDocumentModal';
 import { CompareVersionsModal, type DiskCompareContext, type OpenChangesChoice } from './components/CompareVersionsModal';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
 import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
@@ -204,6 +205,7 @@ export default function App() {
   }, []);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [showDocPicker, setShowDocPicker] = useState(false);
+  const [showNewDocModal, setShowNewDocModal] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
   const showCompareModalRef = useRef(false);
   showCompareModalRef.current = showCompareModal;
@@ -407,6 +409,7 @@ export default function App() {
           showExportModal ||
           showMcpModal ||
           showDocPicker ||
+          showNewDocModal ||
           showCompareModal ||
           showCommandPalette ||
           Boolean(diskCompareRef.current);
@@ -414,6 +417,7 @@ export default function App() {
           setShowExportModal(false);
           setShowMcpModal(false);
           setShowDocPicker(false);
+          setShowNewDocModal(false);
           setShowCompareModal(false);
           setShowCommandPalette(false);
           if (diskCompareRef.current) {
@@ -491,6 +495,7 @@ export default function App() {
         !showCompareModal &&
         !showMcpModal &&
         !showDocPicker &&
+        !showNewDocModal &&
         !showCommandPalette &&
         !isEditableTarget(e.target, document.activeElement)
       ) {
@@ -502,7 +507,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [redlinePreview, isSaving, ui, showExportModal, showCompareModal, showMcpModal, showDocPicker, showCommandPalette]);
+  }, [redlinePreview, isSaving, ui, showExportModal, showCompareModal, showMcpModal, showDocPicker, showNewDocModal, showCommandPalette]);
 
   /**
    * R3f item B / R3g: a committed document switch (another document, an upload, a reset). From the commit until the
@@ -887,7 +892,7 @@ export default function App() {
     setActiveChangeId,
     sidebarOpen,
     inspectorTab,
-    otherModalOpen: showExportModal || showCompareModal || showMcpModal || showDocPicker || showCommandPalette || redlinePreview !== null,
+    otherModalOpen: showExportModal || showCompareModal || showMcpModal || showDocPicker || showNewDocModal || showCommandPalette || redlinePreview !== null,
     isAcceptingAllAi,
     onJumpToAnchor: handleJumpToAnchor,
     onAcceptChange: handleAcceptChange,
@@ -1342,6 +1347,15 @@ export default function App() {
 
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [
+      {
+        id: 'new-doc',
+        label: 'Nowy dokument (Legal Design)',
+        description: 'Utwórz czysty plik .docx z szablonu (Umowa B2B, Pismo/Wezwanie, Pusty) w trybie Własny projekt',
+        keywords: 'nowy dokument utwórz szablon umowa pismo wezwanie legal design',
+        onSelect: () => {
+          void refreshWorkspaceList().then(() => setShowNewDocModal(true));
+        },
+      },
       {
         id: 'switch-doc',
         label: 'Zmień lub wgraj dokument',
@@ -1827,7 +1841,7 @@ export default function App() {
                 trackedChanges={redlinePreview.trackedChanges}
                 comments={redlinePreview.comments}
                 activeChangeId={redlineActiveChangeId}
-                shortcutsDisabled={showExportModal || showCompareModal || showMcpModal || showDocPicker || showCommandPalette}
+                shortcutsDisabled={showExportModal || showCompareModal || showMcpModal || showDocPicker || showNewDocModal || showCommandPalette}
                 onJumpToAnchor={handleJumpToRedlineAnchor}
                 width={inspectorWidth}
               />
@@ -1954,6 +1968,10 @@ export default function App() {
           activeRedlineFileName={redlinePreview?.fileName ?? null}
           workspaceDir={workspaceDir}
           onClose={() => setShowDocPicker(false)}
+          onNewDocument={() => {
+            setShowDocPicker(false);
+            setShowNewDocModal(true);
+          }}
           onOpenRedlinePreview={(relPath) => handleOpenRedlinePreview(relPath)}
           onOpenFile={(relPath) => switchDocument(() => hubClient.openDocument(relPath, 'review'), (opened) => {
             redlineSeq.current += 1;
@@ -1992,6 +2010,26 @@ export default function App() {
             setActiveChangeId(null);
             setReloadNonce((n) => n + 1);
             notify('Przywrócono stan z pliku oryginalnego (read-only).');
+          })}
+        />
+      )}
+      {showNewDocModal && (
+        <NewDocumentModal
+          existingFileNames={workspaceFiles.map((f) => f.fileName)}
+          onClose={() => setShowNewDocModal(false)}
+          onCreate={(input) => switchDocument(() => hubClient.createDocument(input), (created) => {
+            redlineSeq.current += 1;
+            setRedlinePreview(null);
+            setRedlineActiveChangeId(null);
+            setExternalChange(null);
+            setModel(created.model);
+            setSnapshot(created.snapshot);
+            setAudit(created.audit);
+            setLogs(created.logs ?? []);
+            setActiveChangeId(null);
+            setFormattingOpen(true);
+            void refreshWorkspaceList();
+            notify(`Utworzono i otwarto w trybie Własny projekt: ${created.model.fileName}`);
           })}
         />
       )}

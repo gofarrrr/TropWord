@@ -494,6 +494,22 @@ export async function createServer({
     }
   );
 
+  app.post('/api/workspace/create', requireAuth, async (req, res) => {
+    try {
+      const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : '';
+      const template = typeof req.body?.template === 'string' ? req.body.template : 'contract_light';
+      const fontPreset = typeof req.body?.fontPreset === 'string' ? req.body.fontPreset : 'calibri';
+      const created = await hub.createDocumentFromTemplate({
+        fileName,
+        template: template as import('./src/core/document-templates').DocumentTemplateId,
+        fontPreset: fontPreset as import('./src/core/document-templates').DocumentFontPreset,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się utworzyć nowego dokumentu.' });
+    }
+  });
+
   app.get('/api/workspace/download/:fileName', requireAuth, (req, res) => {
     try {
       const safeName = path.basename(String(req.params.fileName || ''));
