@@ -1,6 +1,6 @@
 name: CI
 
-# Publiczne repozytorium gofarrrr/TropWord (standardowe runnery Linux są darmowe).
+# Publiczne repozytorium kointeligencja/TropWord (standardowe runnery Linux są darmowe).
 # Bramka uruchamia się przy pushu na main, na PR do main oraz ręcznie (`gh workflow run ci.yml --ref <gałąź>`).
 on:
   push:

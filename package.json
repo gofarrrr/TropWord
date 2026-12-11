@@ -6,11 +6,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/gofarrrr/TropWord.git"
+    "url": "https://github.com/kointeligencja/TropWord.git"
   },
-  "homepage": "https://github.com/gofarrrr/TropWord#readme",
+  "homepage": "https://github.com/kointeligencja/TropWord#readme",
   "bugs": {
-    "url": "https://github.com/gofarrrr/TropWord/issues"
+    "url": "https://github.com/kointeligencja/TropWord/issues"
   },
   "engines": {
     "node": ">=24.0.0"

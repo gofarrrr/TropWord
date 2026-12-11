@@ -32,7 +32,7 @@ Lokalne, w 100% offline narzędzie open-source (dawna nazwa robocza: *LexDocx*) 
 
 ## Szybki start (Node.js 24+)
 ```bash
-git clone https://github.com/gofarrrr/TropWord.git
+git clone https://github.com/kointeligencja/TropWord.git
 cd TropWord
 npm ci
 npm run build          # buduje interfejs do dist/ (jednorazowo i po zmianach w kodzie)
@@ -123,7 +123,7 @@ Projekt **TropWord** jest udostępniany na licencji **[Apache License 2.0](LICEN
 
 ### Quick Start (Node.js 24+)
 ```bash
-git clone https://github.com/gofarrrr/TropWord.git
+git clone https://github.com/kointeligencja/TropWord.git
 cd TropWord
 npm ci
 npm run build
