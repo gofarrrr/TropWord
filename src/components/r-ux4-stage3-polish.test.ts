@@ -100,7 +100,8 @@ test('Stage 3 #1a: FolioEngineSession populates revisionIds (both del & ins w:id
     await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }),
   );
 
-  const hub = new LexDocxHubService(dir, lawyer);
+  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  t.after(() => hub.close());
   const opened = await hub.openDocument('Umowa.docx');
   const targetAnchor = opened.snapshot.anchors.find((a) => a.visibleText.includes('14 dni'));
   assert.ok(targetAnchor, 'expected target anchor');
