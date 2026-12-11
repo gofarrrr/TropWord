@@ -56,6 +56,7 @@ export type AuditCheckType = 'definitions' | 'cross_refs' | 'citations' | 'pre_s
 
 export type LegalAuditRuleId =
   | 'placeholder'
+  | 'emoji'
   | 'confusable_pair'
   | 'typography_quotes'
   | 'typography_dash'

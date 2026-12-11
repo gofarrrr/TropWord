@@ -1528,9 +1528,49 @@ function auditHyperlinksAndUrls(entries: FlatParagraphEntry[]): LegalAuditFindin
   return findings;
 }
 
+const EMOJI_RE = /\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*/gu;
+const ALLOWED_LEGAL_PICTOGRAPHS = new Set(['©', '®', '™', '©\uFE0F', '®\uFE0F', '™\uFE0F']);
+
+function auditEmojis(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+  let idx = 1;
+
+  for (const entry of entries) {
+    const text = entry.text;
+    if (!text) continue;
+    const hits: Array<{ start: number; token: string }> = [];
+    for (const m of text.matchAll(EMOJI_RE)) {
+      const token = m[0];
+      if (ALLOWED_LEGAL_PICTOGRAPHS.has(token)) continue;
+      hits.push({ start: m.index ?? 0, token });
+    }
+    if (hits.length === 0) continue;
+
+    const sample = Array.from(new Set(hits.map((h) => h.token))).slice(0, 4).join(' ');
+    findings.push({
+      id: `presend_emoji_${idx++}`,
+      category: 'pre_send',
+      severity: 'warning',
+      ruleId: 'emoji',
+      title:
+        hits.length === 1
+          ? `Wykryto znak emoji w treści dokumentu (${sample})`
+          : `Wykryto znaki emoji w treści dokumentu (${hits.length}: ${sample})`,
+      description: 'Znaki emoji nie powinny pojawiać się w wychodzących umowach ani pismach prawnych — usuń je przed wysłaniem.',
+      why: 'Przypadkowo wklejone ikony emoji obniżają formalny ton dokumentu prawnego i mogą nieprawidłowo renderować się w wydruku PDF.',
+      anchorId: entry.anchorId,
+      locationLabel: entry.locationLabel,
+      excerpt: makeExcerpt(text, hits[0].start, hits[0].token.length),
+    });
+  }
+
+  return findings;
+}
+
 function auditPreSend(entries: FlatParagraphEntry[], options?: LegalAuditOptions): LegalAuditFinding[] {
   return [
     ...auditPlaceholders(entries),
+    ...auditEmojis(entries),
     ...auditConfusablePairs(entries),
     ...auditPolishTypography(entries, options),
     ...auditHyperlinksAndUrls(entries),

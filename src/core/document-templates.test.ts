@@ -148,3 +148,40 @@ test('Legal Design v0: NewDocumentModal renders all 4 templates, 3 font presets,
     assert.ok(html.includes(font.label), `missing font preset: ${font.label}`);
   }
 });
+
+test('Legal Design v0: pre_send audit flags emojis in document body while allowing legal symbols (§, ©, ®, ™)', async () => {
+  const { runLegalAudit } = await import('./legal-audit');
+  const report = runLegalAudit({
+    docId: 'doc_emoji',
+    fileName: 'Test.docx',
+    originalPath: '',
+    workingPath: '',
+    sessionPath: '',
+    originalSha256: '',
+    docRevision: 1,
+    mode: 'draft',
+    lastCheckpointAt: null,
+    metadata: { title: 'Test', headerText: '', footerText: '', creator: lawyer, lastModifiedBy: lawyer },
+    blocks: [
+      {
+        kind: 'paragraph',
+        anchorId: 'p_001',
+        style: 'Normal',
+        segments: [{ id: 's1', type: 'text', text: '§ 1. Wszelkie prawa © 2026 ACME® oraz znak™ zastrzeżone — bez emoji.' }],
+      },
+      {
+        kind: 'paragraph',
+        anchorId: 'p_002',
+        style: 'Normal',
+        segments: [{ id: 's2', type: 'text', text: 'Ważne ustalenie ✅ przed uruchomieniem wdrożenia 🚀.' }],
+      },
+    ],
+    comments: [],
+  });
+
+  const emojiFindings = report.findings.filter((f) => f.ruleId === 'emoji');
+  assert.equal(emojiFindings.length, 1);
+  assert.equal(emojiFindings[0]!.category, 'pre_send');
+  assert.equal(emojiFindings[0]!.severity, 'warning');
+  assert.equal(emojiFindings[0]!.anchorId, 'p_002');
+});
