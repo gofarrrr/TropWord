@@ -293,23 +293,30 @@ export function collectReviewAuthors(
 const BODY_INSERTED_MARK_RE = /^part:word\/document\.xml:w:ins:\d+$/;
 
 /**
- * Hides the redundant empty paragraph-mark card (`part:word/document.xml:w:ins:<id>`) when
- * its companion `insert_paragraph` card with the same `anchorId` and `author` is already listed
+ * Hides redundant empty paragraph-mark cards (`part:word/document.xml:w:ins:<id>`) when
+ * their owning `insert_paragraph` card is already listed — either explicitly via
+ * `companionChangeIds` (catches marks that sit on the preceding paragraph like `p_001`)
+ * or by matching `anchorId` + `author` for raw `.docx` files without session metadata
  * (accepting or rejecting the paragraph card resolves both revisions atomically).
  */
 export function collapseCompanionParagraphMarks(
   changes: readonly TrackedChangeSummary[],
 ): TrackedChangeSummary[] {
   const insertedParagraphKeys = new Set<string>();
+  const companionIds = new Set<string>();
   for (const ch of changes) {
-    if (ch.kind === 'insert_paragraph' && ch.anchorId && !ch.changeId.startsWith('part:')) {
-      insertedParagraphKeys.add(`${ch.anchorId}\0${ch.author}`);
+    if (ch.kind === 'insert_paragraph' && !ch.changeId.startsWith('part:')) {
+      if (ch.anchorId) insertedParagraphKeys.add(`${ch.anchorId}\0${ch.author}`);
+      if (ch.companionChangeIds) {
+        for (const cid of ch.companionChangeIds) companionIds.add(cid);
+      }
     }
   }
-  if (insertedParagraphKeys.size === 0) return [...changes];
+  if (insertedParagraphKeys.size === 0 && companionIds.size === 0) return [...changes];
   return changes.filter((ch) => {
     if (!BODY_INSERTED_MARK_RE.test(ch.changeId)) return true;
     if (ch.oldText.trim() || ch.newText.trim() || ch.resolutionMessage) return true;
+    if (companionIds.has(ch.changeId)) return false;
     return !insertedParagraphKeys.has(`${ch.anchorId}\0${ch.author}`);
   });
 }

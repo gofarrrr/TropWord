@@ -311,6 +311,8 @@ export interface TrackedChangeSummary {
   fingerprint?: string;
   /** Stage 3 #1a (additive): numeric OOXML w:id values in word/document.xml belonging to this change (e.g. [delId, insId] for a replacement). */
   revisionIds?: number[];
+  /** Additive: technical companion changeIds (e.g. paragraph-mark `part:word/document.xml:w:ins:<id>` on the preceding paragraph) resolved atomically with this proposal. */
+  companionChangeIds?: string[];
 }
 
 export interface DocumentMetadata {

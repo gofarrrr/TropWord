@@ -32,7 +32,7 @@ import { NO_UTF16_PARTS, fromFolioView, toFolioView, utf16Parts, type Utf16Parts
 import { renumberRevisions, revisionTagIds, stableRevisionIds, type RevisionSignature, type Shortened, type ShortenedInDecision } from './folio-revision-ids';
 import { decisionMismatch, proposalMismatch, revisionOffsets, rewriteMismatch } from './revision-views';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
-import { declaredAsUtf8, decodeXmlBytes } from './xml-text';
+import { declaredAsUtf8, decodeXmlBytes, escapeXml, unescapeXml } from './xml-text';
 import JSZip from 'jszip';
 import { findXmlIllegalCharacter, getNormalizedParagraphText, xmlIllegalCharacterMessage } from './anchor-validator';
 import { describeScopeViolation } from './scope-guard';
@@ -511,8 +511,18 @@ export class FolioEngineSession implements EngineSession {
   async snapshot(lawyerAuthor: string): Promise<DocumentSnapshot> {
     const snap = await editorAdapter.getStructuredSnapshot(this.projection, lawyerAuthor);
     // Propagate needsVerification to companion paragraph-mark revisions (e.g. part:word/document.xml:w:ins:16)
-    // owned by a flagged insert_paragraph proposal so bulk accept never resolves a flagged paragraph's mark alone.
+    // owned by a flagged insert_paragraph proposal so bulk accept never resolves a flagged paragraph's mark alone,
+    // and attach exact companionChangeIds onto each insert_paragraph summary so the UI never displays an extra empty card.
     const flaggedCompanionIds = new Set<string>();
+    const partMarkIdsByNumeric = new Map<string, string[]>();
+    for (const ch of snap.trackedChanges) {
+      const m = /^part:word\/document\.xml:w:(?:ins|del):(\d+)$/.exec(ch.changeId);
+      if (m) {
+        const list = partMarkIdsByNumeric.get(m[1]) ?? [];
+        list.push(ch.changeId);
+        partMarkIdsByNumeric.set(m[1], list);
+      }
+    }
     for (const meta of this.changeMeta.values()) {
       if (!meta.needsVerification || !meta.proposalChangeIds) continue;
       for (const id of meta.proposalChangeIds) {
@@ -532,8 +542,23 @@ export class FolioEngineSession implements EngineSession {
         const revIds = !isNonBodyPart && !isSpecialChange ? this.revisionIds(change.changeId) : [];
         const markMatch = /^part:word\/document\.xml:w:(?:ins|del):(\d+)$/.exec(change.changeId);
         const flaggedCompanion = Boolean(markMatch && flaggedCompanionIds.has(markMatch[1]));
+        let companionChangeIds: string[] | undefined;
+        if (change.kind === 'insert_paragraph' && !isSpecialChange) {
+          const proposalIds = this.changeMeta.get(change.changeId)?.proposalChangeIds;
+          if (proposalIds && proposalIds.length > 1) {
+            const companions: string[] = [];
+            for (const pid of proposalIds) {
+              if (pid === change.changeId) continue;
+              const pm = /^chg_(\d+)$/.exec(pid);
+              const matched = pm ? partMarkIdsByNumeric.get(pm[1]) : undefined;
+              if (matched) companions.push(...matched);
+            }
+            if (companions.length > 0) companionChangeIds = companions;
+          }
+        }
         const withMeta = {
           ...(revIds.length > 0 ? { ...change, revisionIds: revIds } : change),
+          ...(companionChangeIds ? { companionChangeIds } : {}),
           ...(flaggedCompanion && !change.needsVerification ? { needsVerification: true } : {}),
         };
         if (withMeta.resolutionMessage) return withMeta;
@@ -988,7 +1013,7 @@ export class FolioEngineSession implements EngineSession {
     const before = this.revisionSnapshot();
     const blocksBefore = new Set(this.folioBlocks().map((b) => b.id));
     const styleId = this.styleIdFor(command.style);
-    const refused = await this.commit(command.author, (reviewer) => FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+    let refused = await this.commit(command.author, (reviewer) => FolioEngineSession.skipped(reviewer.applyDocumentOperations(
       this.batch([{
         id: 'insert',
         type: beforeBlock ? 'insertBeforeBlock' : 'insertAfterBlock',
@@ -1005,6 +1030,14 @@ export class FolioEngineSession implements EngineSession {
       paragraphs: FolioEngineSession.touched([block.id]),
       ...this.proposalCheck(),
     });
+    if (refused && !beforeBlock && this.projection.mode === 'review' && refused.includes('pendingParagraphPropertyChange')) {
+      const carried = await this.proposeInsertAfterPendingStyledTail(block, command, styleId, before, blocksBefore);
+      if (carried === null) {
+        refused = null;
+      } else if (carried !== 'skip') {
+        return refusal(carried);
+      }
+    }
     if (refused) return refusal(refused);
     const created = this.folioBlocks().find((b) => !blocksBefore.has(b.id) && b.text === command.text)
       ?? this.folioBlocks().find((b) => !blocksBefore.has(b.id));
@@ -1028,6 +1061,201 @@ export class FolioEngineSession implements EngineSession {
       detectedCitations: command.detectedCitations,
       verifications: command.verifications,
     };
+  }
+
+  /**
+   * When an AI assistant appends a styled paragraph (e.g. Heading1) at the very end of the body in review mode,
+   * folio records the pre-insertion paragraph properties in `<w:pPrChange>` on that tail paragraph so rejecting
+   * it restores the original paragraph's style. If the assistant immediately appends another paragraph after it,
+   * folio refuses (`pendingParagraphPropertyChange`) because the tail's mark takeover cannot move an existing
+   * `<w:pPrChange>`.
+   *
+   * When strict preconditions hold (same-author newly inserted tail paragraph, zero foreign revisions), this
+   * helper safely carries the saved original `<w:pPr>` forward onto the new final paragraph (or drops it when
+   * the new final paragraph already matches the original `<w:pPr>`), and verifies the result through all
+   * TropWord invariants (`describeScopeViolation`, `proposalMismatch`, `openReviewer`).
+   */
+  private async proposeInsertAfterPendingStyledTail(
+    block: { id: string; text: string },
+    command: ValidatedInsertParagraphCommand,
+    styleId: string | null | undefined,
+    _before: Set<string>,
+    blocksBefore: Set<string>,
+  ): Promise<null | 'skip' | string> {
+    const beforeXml = await documentXml(this.current);
+    const body = indexXmlElements(beforeXml).find((e) => e.name === 'w:document')?.children.find((e) => e.name === 'w:body');
+    const flowChildren = (body?.children ?? []).filter((e) => e.name !== 'w:sectPr');
+    const lastP = flowChildren.at(-1);
+    const prevP = flowChildren.length >= 2 ? flowChildren.at(-2) : undefined;
+    if (!lastP || lastP.name !== 'w:p' || !prevP || prevP.name !== 'w:p') return 'skip';
+    const lastParaId = paraIdAt(beforeXml, lastP.start);
+    if (!lastParaId || lastParaId !== block.id.toUpperCase()) return 'skip';
+
+    const attrOf = (tag: string, name: string): string | undefined => {
+      const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
+      return m ? unescapeXml(m[1] ?? m[2]) : undefined;
+    };
+
+    // Confirm the preceding paragraph carries an inserted paragraph break by command.author
+    // (proving `lastP` itself is a newly inserted paragraph, not a pre-existing paragraph edited in place).
+    const prevPPr = prevP.children.find((c) => c.name === 'w:pPr');
+    const prevRPr = prevPPr?.children.find((c) => c.name === 'w:rPr');
+    const prevBreakIns = prevRPr?.children.find((c) => c.name === 'w:ins');
+    if (!prevBreakIns) return 'skip';
+    if (attrOf(beforeXml.slice(prevBreakIns.start, prevBreakIns.openEnd), 'w:author') !== command.author) {
+      return 'skip';
+    }
+
+    // Confirm zero foreign revisions anywhere in `lastP`.
+    const lastPXml = beforeXml.slice(lastP.start, lastP.end);
+    for (const tagMatch of lastPXml.matchAll(/<w:(?:ins|del|pPrChange|rPrChange|moveFrom|moveTo)\b[^>]*>/g)) {
+      if (attrOf(tagMatch[0], 'w:author') !== command.author) return 'skip';
+    }
+
+    // Extract the single same-author <w:pPrChange> inside `lastP`'s <w:pPr>.
+    const lastPPr = lastP.children.find((c) => c.name === 'w:pPr');
+    const pPrChange = lastPPr?.children.find((c) => c.name === 'w:pPrChange');
+    if (!lastPPr || !pPrChange) return 'skip';
+    const pPrChangeOpenTag = beforeXml.slice(pPrChange.start, pPrChange.openEnd);
+    const movedChangeId = attrOf(pPrChangeOpenTag, 'w:id');
+    const movedAuthor = attrOf(pPrChangeOpenTag, 'w:author');
+    const movedDate = attrOf(pPrChangeOpenTag, 'w:date');
+    if (!movedChangeId || movedAuthor !== command.author) return 'skip';
+    const savedOriginalPPr = beforeXml.slice(pPrChange.openEnd, pPrChange.closeStart).trim();
+    if (!/^<w:pPr(?:\s[^>]*)?(?:\/>|>[\s\S]*<\/w:pPr>)$/.test(savedOriginalPPr)) return 'skip';
+
+    // 1. Prepare an isolated copy with ONLY that <w:pPrChange> removed from `lastP`.
+    const prepXml = beforeXml.slice(0, pPrChange.start) + beforeXml.slice(pPrChange.end);
+    const prepZip = await JSZip.loadAsync(this.current);
+    prepZip.file('word/document.xml', declaredAsUtf8(prepXml));
+    const prepBytes = await prepZip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+
+    // 2. Run Folio's native insertAfterBlock on the isolated copy.
+    const isoReviewer = await this.openReviewer(prepBytes, command.author);
+    const isoRefused = FolioEngineSession.skipped(isoReviewer.applyDocumentOperations(
+      this.batch([{
+        id: 'insert',
+        type: 'insertAfterBlock',
+        blockId: block.id,
+        text: command.text,
+        lineBreakMode: 'inline',
+        inheritFormatting: styleId === undefined,
+        ...(styleId !== undefined ? { styleId } : {}),
+      }]),
+      { undefinedReferences: 'refuse' },
+    ));
+    if (isoRefused) return 'skip';
+
+    let savedRes = await isoReviewer.save({ repack: 'refuse' });
+    let repack = false;
+    if (savedRes.type === 'repackRefused') {
+      savedRes = await isoReviewer.save({ repack: 'allow' });
+      repack = true;
+    }
+    if (savedRes.type === 'repackRefused') return REPACK_REFUSED;
+    const rawSaved = await fromFolioView(new Uint8Array(savedRes.buffer), this.utf16);
+
+    // 3. Re-anchor the carried-over original <w:pPr> onto the new final paragraph (or drop if already matching).
+    const savedXml = await documentXml(rawSaved);
+    const savedBody = indexXmlElements(savedXml).find((e) => e.name === 'w:document')?.children.find((e) => e.name === 'w:body');
+    const newTailP = (savedBody?.children ?? []).filter((e) => e.name !== 'w:sectPr').at(-1);
+    if (!newTailP || newTailP.name !== 'w:p') return 'skip';
+    const newTailParaId = paraIdAt(savedXml, newTailP.start);
+    if (!newTailParaId || blocksBefore.has(newTailParaId)) return 'skip';
+
+    const defaultStyleId = this.styleIdFor('Normal') ?? 'Normal';
+    const normalizePPr = (pPrXml: string): string => {
+      const compact = pPrXml.replace(/>\s+</g, '><').trim();
+      if (
+        compact === '<w:pPr/>' ||
+        compact === '<w:pPr></w:pPr>' ||
+        compact === `<w:pPr><w:pStyle w:val="${defaultStyleId}"/></w:pPr>` ||
+        compact === '<w:pPr><w:pStyle w:val="Normal"/></w:pPr>'
+      ) {
+        return '<w:pPr/>';
+      }
+      return compact;
+    };
+
+    const newPPr = newTailP.children.find((c) => c.name === 'w:pPr');
+    const newGeneratedChange = newPPr?.children.find((c) => c.name === 'w:pPrChange');
+    const strippedNewPPr = newPPr
+      ? (newGeneratedChange
+        ? savedXml.slice(newPPr.start, newGeneratedChange.start) + savedXml.slice(newGeneratedChange.end, newPPr.end)
+        : savedXml.slice(newPPr.start, newPPr.end))
+      : '<w:pPr/>';
+
+    const needsCarriedChange = normalizePPr(strippedNewPPr) !== normalizePPr(savedOriginalPPr);
+    const maxUsedId = Math.max(
+      Number(movedChangeId) || 0,
+      ...[...revisionTagIds(savedXml)],
+      ...this.revisionIdsSeen,
+    );
+    const carriedChangeId = String(maxUsedId + 1);
+    const carriedTag = needsCarriedChange
+      ? `<w:pPrChange w:id="${escapeXml(carriedChangeId)}" w:author="${escapeXml(movedAuthor)}"${movedDate ? ` w:date="${escapeXml(movedDate)}"` : ''}>${savedOriginalPPr}</w:pPrChange>`
+      : '';
+
+    let patchedXml = savedXml;
+    if (newPPr) {
+      let nextPPr = strippedNewPPr;
+      if (needsCarriedChange) {
+        nextPPr = nextPPr.endsWith('/>')
+          ? `<w:pPr>${carriedTag}</w:pPr>`
+          : `${nextPPr.slice(0, -'</w:pPr>'.length)}${carriedTag}</w:pPr>`;
+      }
+      patchedXml = savedXml.slice(0, newPPr.start) + nextPPr + savedXml.slice(newPPr.end);
+    } else if (needsCarriedChange) {
+      patchedXml = savedXml.slice(0, newTailP.openEnd) + `<w:pPr>${carriedTag}</w:pPr>` + savedXml.slice(newTailP.openEnd);
+    }
+
+    const outZip = await JSZip.loadAsync(rawSaved);
+    outZip.file('word/document.xml', declaredAsUtf8(patchedXml));
+    const candidateBytes = await outZip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+
+    // 4. Verify all TropWord invariants before committing.
+    const verifiedReviewer = await this.openReviewer(candidateBytes, ASSISTANT);
+    const scopeParagraphs = FolioEngineSession.touched([block.id])(this.blocksOf(verifiedReviewer), blocksBefore);
+    const finalBytes = await this.stripSynthesizedTrailingParagraphs(candidateBytes, scopeParagraphs, beforeXml);
+    const violation = await describeScopeViolation(this.current, finalBytes, {
+      parts: [...(styleId !== undefined ? ['word/styles.xml'] : []), 'word/document.xml'],
+      paragraphs: scopeParagraphs,
+      repack,
+    });
+    if (violation) return violation;
+
+    const finalXml = finalBytes === candidateBytes ? patchedXml : await documentXml(finalBytes);
+    const check = this.proposalCheck();
+    const broken = check.post?.(beforeXml, finalXml);
+    if (broken) return broken;
+
+    // 5. Commit and update changeMeta for the moved <w:pPrChange>.
+    this.reviewer = finalBytes === candidateBytes ? verifiedReviewer : await this.openReviewer(finalBytes, ASSISTANT);
+    this.readCache = undefined;
+    this.lastSaveRepacked = repack;
+    for (const revision of FolioEngineSession.revisions(this.folioChanges())) this.revisionIdsSeen.add(revision.id);
+    this.current = finalBytes;
+    this.pending = false;
+
+    const movedKey = `chg_${movedChangeId}`;
+    for (const [key, meta] of [...this.changeMeta]) {
+      if (!meta.proposalChangeIds?.includes(movedKey)) continue;
+      const nextIds = meta.proposalChangeIds.filter((id) => id !== movedKey);
+      let nextRevs = meta.proposalRevisions;
+      if (nextRevs) {
+        nextRevs = [...nextRevs];
+        const idx = nextRevs.findIndex((r) => r.kind === 'paragraphPropertiesChanged');
+        if (idx >= 0) nextRevs.splice(idx, 1);
+      }
+      this.changeMeta.set(key, {
+        ...meta,
+        proposalChangeIds: nextIds,
+        ...(nextRevs ? { proposalRevisions: nextRevs } : {}),
+      });
+    }
+
+    await this.rebuild(finalBytes);
+    return null;
   }
 
   private folioComment(commentId: string): FolioReviewComment | undefined {

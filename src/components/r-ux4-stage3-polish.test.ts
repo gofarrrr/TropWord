@@ -392,3 +392,125 @@ test('Hill-climb P1 regression: hubClient.editorSave maps HTTP 400 deterministic
     assert.match(outcome.reason, /cudzej zmiany/i);
   }
 });
+
+test('Live-test regression: top-down propose_insert_paragraph chains Heading1 -> Normal -> Heading2 -> Normal at document tail and collapses all companion marks (incl. p_001)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-tail-chain-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const baseFixture = path.resolve(import.meta.dirname, '../../tests/fixtures/edytor/umowa-lo.docx');
+  const zip = await JSZip.loadAsync(fs.readFileSync(baseFixture));
+  zip.file(
+    'word/document.xml',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+      '<w:p><w:r><w:t></w:t></w:r></w:p>' +
+      '</w:body></w:document>',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'Pismo.docx'),
+    await zip.generateAsync({ type: 'nodebuffer' }),
+  );
+
+  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  t.after(() => hub.close());
+  let doc = await hub.openDocument('Pismo.docx', 'review');
+
+  const steps: Array<{ style?: 'Heading1' | 'Heading2' | 'Normal'; text: string }> = [
+    { style: 'Heading1', text: 'WEZWANIE DO ZWROTU KSIĄŻKI' },
+    { style: 'Normal', text: '§ 1. Akapit pierwszy pisma.' },
+    { style: 'Heading2', text: 'Podtytuł sekcji drugiej' },
+    { style: 'Normal', text: '§ 2. Akapit drugi pisma.' },
+    { style: 'Normal', text: '§ 3. Akapit trzeci pisma.' },
+  ];
+
+  let afterAnchorId = doc.snapshot.anchors[0]!.anchorId;
+  for (const step of steps) {
+    const res = (await hub.executeMcpTool('propose_insert_paragraph', {
+      docId: doc.docId,
+      expectedRevision: doc.snapshot.docRevision,
+      afterAnchorId,
+      ...(step.style ? { style: step.style } : {}),
+      text: step.text,
+      reason: `Wstawienie: ${step.text}`,
+    })) as { status: string; anchorId?: string; reason?: string };
+    assert.equal(res.status, 'applied', `failed on "${step.text}": ${res.reason}`);
+    doc = await hub.openDocument('Pismo.docx', 'review');
+    afterAnchorId = doc.snapshot.anchors.at(-1)!.anchorId;
+  }
+
+  // Exact document order preserved
+  assert.deepEqual(
+    doc.snapshot.anchors.slice(1).map((a) => a.visibleText),
+    steps.map((s) => s.text),
+  );
+
+  // Every insert_paragraph carries companionChangeIds and collapseCompanionParagraphMarks yields exact 5 cards (no p_001 ghost)
+  const visible = collapseCompanionParagraphMarks(doc.snapshot.trackedChanges);
+  assert.equal(visible.length, 5, `expected 5 visible cards, got ${visible.length}: ${visible.map((c) => c.changeId).join(', ')}`);
+  assert.equal(visible.some((c) => c.changeId.startsWith('part:')), false, 'no empty paragraph-mark ghost card may remain');
+
+  // InspectorPanel counts match exact 5 cards
+  const html = renderToStaticMarkup(createElement(InspectorPanel, {
+    trackedChanges: doc.snapshot.trackedChanges,
+    comments: [],
+    audit: null,
+    activeTab: 'changes',
+    activeChangeId: null,
+    isAuditing: false,
+    onChangeTab: noop,
+    onJumpToAnchor: noop,
+    onAcceptChange: noop,
+    onRejectChange: noop,
+    onAcceptAllAi: noop,
+    onRunAudit: noop,
+    onResolveComment: noop,
+  }));
+  assert.match(html, /Przyjmij zmiany Asystenta \(5\)/);
+
+  // Rejecting the earlier Heading1 card individually succeeds cleanly (its moved pPrChange was pruned from changeMeta)
+  const headingCard = visible.find((c) => c.newText.includes('WEZWANIE'));
+  assert.ok(headingCard, 'expected Heading1 card');
+  const rejectedHeading = await hub.resolveChange(doc.docId, headingCard.changeId, 'reject');
+  assert.equal(rejectedHeading.result.status, 'applied', rejectedHeading.result.reason);
+  assert.equal(collapseCompanionParagraphMarks(rejectedHeading.snapshot.trackedChanges).length, 4);
+
+  // Bulk accepting the remaining 4 cards leaves 0 open changes and passes clean export
+  const bulk = await hub.acceptAllChanges(doc.docId, 'Asystent');
+  assert.equal(bulk.snapshot.trackedChanges.length, 0);
+  const exported = await hub.exportForClient(doc.docId, 'clean', lawyer);
+  assert.equal(exported.leakAudit.passed, true);
+});
+
+test('Live-test safety: propose_insert_paragraph NEVER moves a foreign-authored <w:pPrChange> on the tail paragraph', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-tail-foreign-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const zip = new JSZip();
+  zip.file(
+    'word/document.xml',
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+      '<w:p><w:pPr><w:rPr><w:ins w:id="1" w:author="Anna Nowak" w:date="2026-12-10T10:00:00Z"/></w:rPr></w:pPr></w:p>' +
+      '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pPrChange w:id="2" w:author="Anna Nowak" w:date="2026-12-10T10:00:00Z"><w:pPr/></w:pPrChange></w:pPr>' +
+      '<w:ins w:id="3" w:author="Anna Nowak" w:date="2026-12-10T10:00:00Z"><w:r><w:t>Obcy nagłówek</w:t></w:r></w:ins></w:p>' +
+      '</w:body></w:document>',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'Obcy.docx'),
+    await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }),
+  );
+
+  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  t.after(() => hub.close());
+  const doc = await hub.openDocument('Obcy.docx', 'review');
+  const tailAnchor = doc.snapshot.anchors.at(-1)!.anchorId;
+
+  const res = (await hub.executeMcpTool('propose_insert_paragraph', {
+    docId: doc.docId,
+    expectedRevision: doc.snapshot.docRevision,
+    afterAnchorId: tailAnchor,
+    style: 'Normal',
+    text: 'Próba dopisania za obcym nagłówkiem.',
+    reason: 'Test bezpieczeństwa',
+  })) as { status: string; reason?: string };
+  assert.equal(res.status, 'rejected', 'must refuse inserting after foreign-authored pending pPrChange');
+});
