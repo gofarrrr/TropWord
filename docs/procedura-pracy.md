@@ -4,7 +4,7 @@
 
 > **Dokument żywy.** Opisuje to, co program robi naprawdę dziś. Każda zmiana w projekcie, która zmienia sposób pracy (nowy przycisk, nowy plik wynikowy, nowa blokada, nowa runda z listy „Czego jeszcze nie ma”), musi w tym samym commicie poprawić tę ściągę. Zasada jest zapisana w `AGENTS.md`.
 >
-> Ostatnia aktualizacja: 2026-12-10 (publikacja open-source pod nazwą **TropWord** na licencji Apache-2.0 — dawna nazwa robocza *LexDocx*, bez zmian w kontrakcie plików; stan po rundach R-WC1–R-WC6, R-UX1–R-UX3 Agent-First UX & rodzina Trop ze znakiem `tropWord`/`tW`, przełącznikiem motywu jasny/ciemny, przeciąganą szerokością prawego panelu, 48-pikselowym górnym paskiem, zwijanym domyślnie konspektem i paskiem formatowania, pigułką kanwy `💬 / 👁 / 100%`, 2-wierszowym panelem zmian ze szufladą filtrów `/` oraz paletą poleceń `⌘K`, R-PDF-F, R-AUD-PL, R6 B3, R6 podgląd `.redline.docx`).
+> Ostatnia aktualizacja: 2026-12-11 (TropWord **Legal Design v0** i przycisk **„Nowy dokument”** z 4 szablonami `.docx` i 3 profilami czcionek bez ostrzeżeń PDF — bez ingerencji w istniejące umowy; pełne pojedyncze i zbiorcze **Przyjmij / Odrzuć** również w nagłówkach, stopkach i przypisach; dwukierunkowa synchronizacja karta ↔ kartka A4 + `Esc` do zdjęcia fokusu z edytora; karta zakończenia recenzji `Gotowe → Audyt → Eksport`; zwarty modal eksportu ze zwiniętymi wątkami komentarzy; responsywny układ `< 1024 px` z licznikiem `◫ N`; wykrywanie znaków emoji w kontroli `pre_send`).
 
 ## Zanim zaczniesz: jedna sprawa, jeden folder, numerowane wersje
 
@@ -21,6 +21,13 @@
 | `X.final.docx` | wersja czysta, wszystkie zmiany rozstrzygnięte |
 | `X.final.pdf` | wersja czysta w PDF |
 | `X.redline.docx` | wynik porównania dwóch wersji |
+
+## Wariant 0: tworzysz własne pismo lub umowę od zera (Legal Design v0)
+
+1. Kliknij nazwę otwartego pliku na górnym pasku (albo otwórz `⌘K`) i wybierz **„Nowy dokument”**.
+2. Wybierz nazwę pliku, jeden z **4 szablonów** (*Umowa B2B — Light Legal Design*, *Umowa B2B — Classic-Clean*, *Pismo / Wezwanie* lub *Pusty dokument*) oraz profil czcionki w 100% zgodny z Wordem i eksportem PDF (`Calibri 11 pt` domyślny, `Cambria 11 pt` lub `Times New Roman 12 pt` dla pism sądowych). Szczegóły standardu: **[docs/legal-design.md](legal-design.md)**.
+3. Dokument otwiera się od razu w trybie **Własny projekt** z wysuniętym paskiem `Aa Formatuj` — możesz pisać na czysto, a propozycje asystenta AI przez MCP używają stylów szablonu (`Heading1`, `Heading2` z dolną linią `#808080`, `ListParagraph`, `Normal`).
+4. **Ważna zasada:** gdy otwierasz **już istniejącą umowę** (własną lub przysłaną przez klienta), TropWord **nie zmienia jej wyglądu** — zachowuje jej oryginalne czcionki, marginesy i style, a nowe akapity płynnie dziedziczą formatowanie otwartego pliku.
 
 ## Wariant A: klient przysyła wersję czystą (bez poprawek)
 
@@ -40,7 +47,7 @@
 
 1. **Otwórz** dokument. Poprawki klienta lub drugiej strony widać jako zmiany innego autora, z jego nazwiskiem.
 2. **Ich zmiany są chronione**: Asystent nie może edytować wewnątrz cudzej zmiany (program odrzuca taką próbę). Może je za to skomentować.
-3. **Zdecyduj o ich zmianach**: przyjmij albo odrzuć pojedynczo albo hurtem („przyjmij/odrzuć wszystkie zmiany autora”). Na to dołóż własne poprawki, z Asystentem albo bez.
+3. **Zdecyduj o ich zmianach**: przyjmij albo odrzuć pojedynczo albo hurtem („przyjmij/odrzuć wszystkie zmiany autora”) — działa to zarówno dla treści głównej i tabel, jak i dla **nagłówków, stopek oraz przypisów**. Na to dołóż własne poprawki, z Asystentem albo bez.
 4. **Odeślij**:
    - `X.klient.docx`: nierozstrzygnięte zmiany drugiej strony zostają pod jej nazwiskiem, Twoje są podpisane Tobą;
    - wersji czystej (`X.final.docx` / `X.final.pdf`) program **nie zrobi**, dopóki zostały nierozstrzygnięte zmiany drugiej strony. To celowa blokada przed wysłaniem tekstu z niezaakceptowanymi poprawkami.
@@ -57,8 +64,9 @@
 
 ## Szybka recenzja w panelu zmian
 
-- **Spokojny widok recenzji domyślnie:** lewy **Konspekt** (`≡` / `⌘\`) i pasek formatowania (`Aa Formatuj` / `⌘⌥R`) startują zwinięte, dzięki czemu kartka umowy i karty zmian mają więcej miejsca; komentarze na marginesie (`💬 N`), podgląd bez znaczników (`👁`) i powiększenie (`100%`) są pod ręką w pływającej pigułce w rogu dokumentu.
-- **Auto-przeskok po decyzji**: w menu **`⋯`** prawego panelu opcja **„Po decyzji przejdź do następnej”** jest domyślnie włączona (zapamiętywana lokalnie w przeglądarce). Po kliknięciu „Przyjmij” albo „Odrzuć” program od razu zaznacza i przewija okno dokumentu oraz panel do kolejnej otwartej zmiany w kolejności dokumentu. Gdy nie zostanie już żadna otwarta zmiana, panel pokazuje pusty stan.
+- **Spokojny widok recenzji domyślnie:** lewy **Konspekt** (`≡` / `⌘\`) i pasek formatowania (`Aa Formatuj` / `⌘⌥R`) startują zwinięte, dzięki czemu kartka umowy i karty zmian mają więcej miejsca; na węższych oknach (`< 1024 px`) panel zmian także startuje zwinięty z licznikiem otwartych zmian `◫ N` (a po rozwinięciu zajmuje dolne `42%` bez zasłaniania całej kartki). Komentarze na marginesie (`💬 N`), podgląd bez znaczników (`👁`) i powiększenie (`100%`) są pod ręką w pływającej pigułce w rogu dokumentu.
+- **Dwukierunkowa synchronizacja karta ↔ kartka A4:** wybranie karty zmiany w prawym panelu przewija kartkę A4 i obrysowuje aktywną zmianę niebieską ramką `1,5 px`, a kliknięcie zmiany bezpośrednio na kartce zaznacza jej kartę w panelu (i w razie potrzeby przełącza zakres na **Wszystkie**). Gdy kursor stoi w tekście umowy, naciśnij **`Esc`**, aby bezpiecznie zdjąć fokus z edytora i wrócić do skrótów `J` / `K` / `A` / `R`.
+- **Auto-przeskok po decyzji i spokojne zakończenie recenzji**: w menu **`⋯`** prawego panelu opcja **„Po decyzji przejdź do następnej”** jest domyślnie włączona (zapamiętywana lokalnie w przeglądarce). Po kliknięciu „Przyjmij” albo „Odrzuć” program od razu zaznacza i przewija okno dokumentu oraz panel do kolejnej otwartej zmiany w kolejności dokumentu. Gdy wszystkie propozycje Asystenta zostaną rozstrzygnięte, panel pokazuje spokojną kartę zakończenia recenzji z przejściem do **Audytu** i **Eksportu dla klienta** (w modalu eksportu lista pojedynczych wątków komentarzy startuje zwinięta, a blokady eksportu czystego pozostają zawsze widoczne).
 - **Skróty klawiaturowe i paleta poleceń** (skróty jednoliterowe działają wyłącznie wtedy, gdy kursor jest poza treścią dokumentu i polami tekstowymi — nie przeszkadzają w pisaniu ani w polskich znakach z `Alt`, a decyzje przechodzą przez te same zabezpieczenia i odmowy co przyciski):
   - `J` — następna zmiana,
   - `K` — poprzednia zmiana,
@@ -81,10 +89,11 @@
 Zanim wyeksportujesz `X.klient.docx`, `X.final.docx` albo `X.final.pdf` (szczególnie przed złożeniem pisma do sądu lub wysłaniem gotowej umowy), otwórz w prawym panelu zakładkę **Audyt prawniczy**, kliknij **„Uruchom audyt”** i sprawdź filtr **Przed wysłaniem**:
 
 1. **Puste pola szablonu** *(ostrzeżenia)*: program wyłapuje pozostawione pola wzoru (`[…]`, `[...]`, `___`, `….`, `XX`, `[data]`, `[imię i nazwisko]`, `{{…}}`, `dd.mm.rrrr`). Kliknięcie uwagi przenosi od razu do akapitu.
-2. **Pary pojęć mylących** *(ostrzeżenia „do sprawdzenia”)*: program zwraca uwagę na niespójne role stron wobec preambuły (np. `Zleceniodawca` przy zdefiniowanym `Zamawiającym`), odwrócone świadczenia (`Najemca / Wynajmujący`, `Zleceniodawca / Zleceniobiorca`, `Zamawiający / Wykonawca`), pomieszane `odstąpienie / wypowiedzenie` oraz `kara umowna / odszkodowanie` (w tym karę umowną przy opóźnieniu w płatności pieniężnej). To ostrzeżenia do oceny prawnika, nigdy twarda blokada eksportu.
-3. **Polska typografia** *(informacje)*: cudzysłowy proste (`"..."`), łącznik (`-`) zamiast półpauzy w zakresach lub między spacjami oraz podwójne spacje. Przed finalnym składem do PDF możesz dodatkowo zaznaczyć **„Sprawdzaj spójniki (twarde spacje)”** (domyślnie wyłączone), aby zobaczyć zgrupowane braki twardych spacji po `a, i, o, u, w, z`.
-4. **Hiperłącza i adresy URL** *(informacje)*: uszkodzone hiperłącza (brak relacji, brak zakładki, link do pliku lokalnego na dysku), nieaktywne hiperłącza bez celu oraz adresy URL wpisane zwykłym tekstem — przydatne przed złożeniem pisma do sądu lub wysyłką PDF.
-5. **Odesłania `§` i załączniki**: w filtrze **Odesłania** audyt rozpoznaje również umowy, w których numeracja paragrafów (`§ 1`, `§ 2`, …) pochodzi ze stylu akapitu (`styles.xml` / `basedOn`), dzięki czemu nie zgłasza fałszywych błędów dla poprawnych odesłań do paragrafów numerowanych stylem.
+2. **Znaki emoji w treści** *(ostrzeżenia)*: wykrywa przypadkowo wklejone ikony emoji (np. `✅`, `🚀`, `⚠️`), nie zgłaszając fałszywych alarmów dla symboli prawnych (`§`, `©`, `®`, `™`).
+3. **Pary pojęć mylących** *(ostrzeżenia „do sprawdzenia”)*: program zwraca uwagę na niespójne role stron wobec preambuły (np. `Zleceniodawca` przy zdefiniowanym `Zamawiającym`), odwrócone świadczenia (`Najemca / Wynajmujący`, `Zleceniodawca / Zleceniobiorca`, `Zamawiający / Wykonawca`), pomieszane `odstąpienie / wypowiedzenie` oraz `kara umowna / odszkodowanie` (w tym karę umowną przy opóźnieniu w płatności pieniężnej). To ostrzeżenia do oceny prawnika, nigdy twarda blokada eksportu.
+4. **Polska typografia** *(informacje)*: cudzysłowy proste (`"..."`), łącznik (`-`) zamiast półpauzy w zakresach lub między spacjami oraz podwójne spacje. Przed finalnym składem do PDF możesz dodatkowo zaznaczyć **„Sprawdzaj spójniki (twarde spacje)”** (domyślnie wyłączone), aby zobaczyć zgrupowane braki twardych spacji po `a, i, o, u, w, z`.
+5. **Hiperłącza i adresy URL** *(informacje)*: uszkodzone hiperłącza (brak relacji, brak zakładki, link do pliku lokalnego na dysku), nieaktywne hiperłącza bez celu oraz adresy URL wpisane zwykłym tekstem — przydatne przed złożeniem pisma do sądu lub wysyłką PDF.
+6. **Odesłania `§` i załączniki**: w filtrze **Odesłania** audyt rozpoznaje również umowy, w których numeracja paragrafów (`§ 1`, `§ 2`, …) pochodzi ze stylu akapitu (`styles.xml` / `basedOn`), dzięki czemu nie zgłasza fałszywych błędów dla poprawnych odesłań do paragrafów numerowanych stylem.
 
 ## Eksport do PDF: ostrzeżenia i odmowy
 

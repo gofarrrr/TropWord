@@ -14,14 +14,16 @@ Lokalne, w 100% offline narzędzie open-source (dawna nazwa robocza: *LexDocx*) 
 ## Najważniejsze cechy
 - **100% offline, bez kluczy API:** lokalne fonty (`@stll/folio-fonts`, `@fontsource/source-serif-4`) i moduły WebAssembly (`@stll/folio-core`, `@stll/docx-core`, `docxodus`), zero telemetrii, zero wbudowanego czatu AI.
 - **Oryginał tylko do odczytu:** plik klienta (`X.docx`) nigdy nie jest nadpisywany; zapisy robocze trafiają atomowo do `X.asystent.docx` + `X.asystent.session.json`.
-- **Ochrona zmian drugiej strony i strażnik dysku:** śledzone zmiany i komentarze innych autorów są chronione bajt po bajcie, a pasywny strażnik wykrywa równoległe edycje w MS Word, WordCraft lub LibreOffice.
+- **Nowy dokument i TropWord Legal Design v0:** tworzenie czystych plików `.docx` od zera bezpośrednio w oknie (**Nowy dokument** / `⌘K`) z 4 szablonów (*Umowa B2B — Light Legal Design*, *Umowa B2B — Classic-Clean*, *Pismo / Wezwanie*, *Pusty dokument*) i 3 profilami czcionek 1:1 dla Worda i PDF (`Calibri 11 pt`, `Cambria 11 pt`, `Times New Roman 12 pt`). Dla istniejących umów TropWord nigdy nie narzuca swojego szablonu — zachowuje styl otwartego dokumentu.
+- **Szybka recenzja i ochrona zmian drugiej strony:** dwukierunkowa synchronizacja karta ↔ kartka A4 (`J`/`K`/`A`/`R`, `Esc`), pełne **Przyjmij / Odrzuć** również w nagłówkach, stopkach i przypisach, ochrona cudzych zmian bajt po bajcie oraz pasywny strażnik wykrywający równoległe edycje w MS Word, WordCraft lub LibreOffice.
 - **Porównywanie wersji i podgląd `.redline.docx`:** wbudowane porównywanie dwóch wersji umowy z bezpiecznym podglądem tylko do odczytu.
-- **Deterministyczny audyt prawniczy (bez AI):** definicje Wielką Literą, odesłania (`§`, `Załącznik`), detektor cytowań (`do sprawdzenia`), kontrole przed wysłaniem (placeholdery, role stron, hiperłącza, ukryty tekst) oraz polska typografia.
+- **Deterministyczny audyt prawniczy (bez AI):** definicje Wielką Literą, odesłania (`§`, `Załącznik`), detektor cytowań (`do sprawdzenia`), kontrole przed wysłaniem (placeholdery, znaki emoji, role stron, hiperłącza, ukryty tekst) oraz polska typografia.
 - **Bezpieczny eksport dla klienta:** `X.klient.docx` (śledzone zmiany z przemapowaniem `Asystent` → nazwisko prawnika we wszystkich częściach OOXML), `X.final.docx` (wersja czysta) oraz `X.final.pdf` (z ostrzeżeniem o czcionkach).
 
 **Dokumentacja dla prawnika:**
-- Procedura pracy (co robić, gdy klient przysyła dokument): **[docs/procedura-pracy.md](docs/procedura-pracy.md)**
+- Procedura pracy (nowy dokument + co robić, gdy klient przysyła plik): **[docs/procedura-pracy.md](docs/procedura-pracy.md)**
 - Instrukcja obsługi (mapa ekranu, przyciski, filtry, skróty i komunikaty): **[docs/instrukcja-obslugi.md](docs/instrukcja-obslugi.md)**
+- Standard szablonów i typografii (**Legal Design v0**): **[docs/legal-design.md](docs/legal-design.md)**
 
 ## Szybki start (Node.js 24+)
 ```bash
@@ -98,6 +100,7 @@ Domyślnie hub używa silnika **folio** i okna **folio** (`@stll/folio-core`, `@
 ## Podziękowania i komponenty open-source
 - **`@stll/folio-react` i `@stll/folio-core`** (Apache-2.0) — silnik paginowanego edytora `.docx`, wraz z jego kodem źródłowym wywodzącym się z **[Eigenpal docx-editor](https://github.com/eigenpal/docx-editor)** (MIT). Pełne noty praw autorskich, lista pakietów `@stll/*`, `docxodus` (MIT) oraz czcionek (SIL OFL-1.1) znajdują się w **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**.
 - **WordCraft** — ciepłe podziękowania jako inspiracja w zakresie ergonomii przeglądania umów i punkt odniesienia dla zgodności na poziomie plików `.docx` (równoległa praca na tym samym dokumencie). TropWord jest niezależnym projektem open-source: nie zawiera żadnego kodu WordCraft ani nie jest z nim powiązany ani przez niego wspierany.
+- **WorldCC Contract Design Pattern Library** (Stefania Passera, Helena Haapio) oraz **[commercial-legal-pl](https://github.com/apiotrowski-afk/commercial-legal-pl)** (Apache-2.0) — inspiracja dla otwartego standardu szablonów startowych **[TropWord Legal Design v0](docs/legal-design.md)**. TropWord naturalnie współpracuje przez MCP z zewnętrznymi serwerami weryfikacji prawa i podmiotów (np. `legal-cite-pl`, `krs-verify`).
 
 ## Licencja
 Projekt **TropWord** jest udostępniany na licencji **[Apache License 2.0](LICENSE)** (zobacz także [NOTICE](NOTICE) oraz [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Dokumenty `.docx` tworzone i edytowane przez użytkowników pozostają w pełni ich własnością i nie podlegają licencji oprogramowania.
@@ -106,7 +109,7 @@ Projekt **TropWord** jest udostępniany na licencji **[Apache License 2.0](LICEN
 
 ## English Overview
 
-**TropWord** (formerly *LexDocx*) is a 100% offline, open-source `.docx` workbench for lawyers combining a loopback-only **HTTP + WebSocket Hub**, a multi-client **MCP (`stdio`) server**, and a paginated browser editor with native Word **Track Changes**, comments, `.redline.docx` comparison, deterministic legal checks, and safe client export (`X.klient.docx`, `X.final.docx`, `X.final.pdf`).
+**TropWord** (formerly *LexDocx*) is a 100% offline, open-source `.docx` workbench for lawyers combining a loopback-only **HTTP + WebSocket Hub**, a multi-client **MCP (`stdio`) server**, and a paginated browser editor with native Word **Track Changes** (including headers, footers, and footnotes), comments, `.redline.docx` comparison, deterministic legal checks, **Legal Design v0** starter `.docx` templates (zero PDF font warnings), and safe client export (`X.klient.docx`, `X.final.docx`, `X.final.pdf`).
 
 ### Quick Start (Node.js 24+)
 ```bash
@@ -124,10 +127,14 @@ node /path/to/TropWord/bin/lex-docx-mcp.mjs --workspace "/path/to/cases" --port 
 ### Credits & Open-Source Components
 - **`@stll/folio-react` / `@stll/folio-core`** (Apache-2.0) and its upstream origin in **[Eigenpal docx-editor](https://github.com/eigenpal/docx-editor)** (MIT), plus `docxodus` (MIT) and bundled SIL OFL-1.1 fonts — see **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)** for full notices.
 - **WordCraft** — warm shout-out for UX inspiration and `.docx` file-level interoperability testing. TropWord is an independent project, contains no WordCraft code, and implies no affiliation or endorsement.
+- **WorldCC Contract Design Pattern Library** and **[commercial-legal-pl](https://github.com/apiotrowski-afk/commercial-legal-pl)** (Apache-2.0) — inspiration for **[TropWord Legal Design v0](docs/legal-design.md)** starter templates.
 
 ### License & Documentation
 - [LICENSE](LICENSE) & [NOTICE](NOTICE) — Apache License, Version 2.0
 - [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) — third-party dependencies, WebAssembly modules, and fonts
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, testing, and contribution rules (Polish with English summary)
 - [SECURITY.md](SECURITY.md) — local-only threat model and private vulnerability reporting
+- [docs/instrukcja-obslugi.md](docs/instrukcja-obslugi.md) — full lawyer user manual (Polish)
+- [docs/procedura-pracy.md](docs/procedura-pracy.md) — working procedure for contracts and letters (Polish)
+- [docs/legal-design.md](docs/legal-design.md) — TropWord Legal Design v0 templates & typography standard (Polish)
 - [docs/SPECYFIKACJA.md](docs/SPECYFIKACJA.md) — full technical specification (Polish)

@@ -6,7 +6,7 @@ Przewodnik po programie dla prawnika: jak uruchomić **TropWord** (dawna nazwa r
 >
 > Ostatnia aktualizacja: 2026-12-11 (TropWord Legal Design v0 + **Nowy dokument**: przycisk **„Nowy dokument”** w oknie wyboru plików i w palecie `⌘K` z 4 szablonami `.docx` — *Umowa B2B — Light Legal Design*, *Umowa B2B — Classic-Clean*, *Pismo / Wezwanie*, *Pusty dokument* — i 3 profilami czcionek w 100% zgodnymi z Wordem i PDF (`Calibri 11 pt`, `Cambria 11 pt`, `Times New Roman 12 pt`), otwierający nowy plik w trybie **Własny projekt**; pełne **Przyjmij / Odrzuć** w nagłówkach, stopkach i przypisach; responsywny start `< 1024 px`; wyrównane logo `tropWord` `4× Retina`; Etap 1–3).
 
-Jeśli szukasz procedury krok po kroku („co zrobić, gdy klient przyśle dokument czysty, z poprawkami albo zmieniony po cichu”), zobacz osobną ściągę: **[Procedura pracy z dokumentem od klienta](procedura-pracy.md)**. Ta instrukcja służy jako przewodnik „co gdzie jest i jak działa”.
+Jeśli szukasz procedury krok po kroku („co zrobić, gdy zaczynasz nowy dokument albo gdy klient przyśle plik czysty, z poprawkami lub zmieniony po cichu”), zobacz osobną ściągę: **[Procedura pracy z dokumentem od klienta](procedura-pracy.md)**. Zasady typografii i szablonów nowych dokumentów opisuje **[Standard Legal Design v0](legal-design.md)**. Ta instrukcja służy jako przewodnik „co gdzie jest i jak działa”.
 
 ---
 
@@ -315,7 +315,7 @@ W oknie **„Połączenie z asystentem”** (menu **`⋯`** na górnym pasku lub
 | `propose_edit` | Proponuje zmianę lub usunięcie konkretnego fragmentu tekstu w akapicie albo komórce tabeli jako zmianę śledzoną autora *Asystent* (z uzasadnieniem i podstawą prawną). Nie może edytować wewnątrz otwartej zmiany innego autora ani akapitu, w którym właśnie piszesz. |
 | `propose_insert_paragraph` | Wstawia nowy akapit lub klauzulę po wskazanym akapicie jako zmianę śledzoną autora *Asystent*. |
 | `propose_comment` | Dodaje komentarz do wybranego cytatu lub odpowiedź w istniejącym wątku komentarzy (bez zmieniania treści umowy). |
-| `run_legal_audit` | Uruchamia lokalny, deterministyczny audyt definicji, odesłań, cytowań oraz kontroli przed wysłaniem (`pre_send`: puste pola szablonu, pary mylące, polska typografia, hiperłącza i zwykłe URL-e; opcjonalny parametr `includeOrphanSpaces` włącza kontrolę twardych spacji po spójnikach) i zwraca listę uwag. |
+| `run_legal_audit` | Uruchamia lokalny, deterministyczny audyt definicji, odesłań, cytowań oraz kontroli przed wysłaniem (`pre_send`: puste pola szablonu, znaki emoji, pary mylące, polska typografia, hiperłącza i zwykłe URL-e; opcjonalny parametr `includeOrphanSpaces` włącza kontrolę twardych spacji po spójnikach) i zwraca listę uwag. |
 | `apply_typography` | Stosuje polskie reguły typograficzne (twarde spacje, cudzysłowy „…”, półpauzy). Dla całego dokumentu bez śledzenia zmian jest zablokowane, dopóki prawnik sam nie przełączy trybu na „Własny projekt”. |
 | `save_working_copy` | Zapisuje na dysk kopię roboczą `X.asystent.docx` oraz plik sesji `X.asystent.session.json`. |
 
