@@ -17,7 +17,8 @@ import type {
   WorkMode,
   WorkspaceFileSummary,
 } from './core/types';
-import { hubClient, SESSION_LOST_MESSAGE, type HubConnectionState } from './api/hub-client';
+import { hubClient, SESSION_LOST_MESSAGE, type HubConnectionState, type StateStamp } from './api/hub-client';
+import { createDocStateGate, type DocStateGate } from './api/doc-state-gate';
 import type { FolioDocumentViewHandle } from './components/FolioDocumentView';
 import type { RedlinePreviewHandle } from './components/RedlinePreviewView';
 
@@ -229,6 +230,33 @@ export default function App() {
   const [isSavingCopy, setIsSavingCopy] = useState(false);
   const [busyAlias, setBusyAlias] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  // PR4: every document state (WebSocket `doc:state` and the HTTP answers of open/active/mutations) goes through one
+  // gate keyed by the hub's stateSeq/hubEpoch, so the second copy of the same state (or a stale one) is not re-rendered.
+  const docStateGateRef = useRef<DocStateGate | null>(null);
+  if (docStateGateRef.current === null) docStateGateRef.current = createDocStateGate();
+  const applyDocState = useCallback(
+    (
+      next: { model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport } & StateStamp,
+      options?: { transition?: boolean },
+    ): boolean => {
+      const gate = docStateGateRef.current!;
+      if (!gate.offer({ docId: next.model.docId, stateSeq: next.stateSeq, hubEpoch: next.hubEpoch })) return false;
+      const apply = () => {
+        setModel((prev) => {
+          if (prev && prev.docId === next.model.docId && next.model.docRevision < prev.docRevision) {
+            setReloadNonce((n) => n + 1);
+          }
+          return next.model;
+        });
+        setSnapshot(next.snapshot);
+        setAudit(next.audit);
+      };
+      if (options?.transition) startTransition(apply);
+      else apply();
+      return true;
+    },
+    [],
+  );
   // Warm the folio editor chunk while the lawyer is still looking at the file list / the first paint.
   useEffect(() => {
     if (connectionState !== 'connected' || ui !== 'folio') return;
@@ -338,16 +366,7 @@ export default function App() {
           audit: LegalAuditReport;
         };
         if (p?.model) {
-          startTransition(() => {
-            setModel((prev) => {
-              if (prev && prev.docId === p.model.docId && p.model.docRevision < prev.docRevision) {
-                setReloadNonce((n) => n + 1);
-              }
-              return p.model;
-            });
-            setSnapshot(p.snapshot);
-            setAudit(p.audit);
-          });
+          applyDocState({ ...p, stateSeq: event.stateSeq, hubEpoch: event.hubEpoch }, { transition: true });
         }
       } else if (event.type === 'audit:report') {
         setAudit(event.payload as LegalAuditReport);
@@ -377,17 +396,13 @@ export default function App() {
         setRedlineFiles(ws.redlineFiles ?? []);
 
         if (session) {
-          setModel(session.model);
-          setSnapshot(session.snapshot);
-          setAudit(session.audit);
+          applyDocState(session);
           setLogs(session.logs ?? []);
           setExternalChange(session.externalChange ?? null);
         } else if (ws.files.length > 0) {
           const opened = await hubClient.openDocument(ws.files[0].relativePath, 'review');
           if (!active) return;
-          setModel(opened.model);
-          setSnapshot(opened.snapshot);
-          setAudit(opened.audit);
+          applyDocState(opened);
           setLogs(opened.logs ?? []);
           setExternalChange(opened.externalChange ?? null);
         }
@@ -705,9 +720,7 @@ export default function App() {
   const handleManualEdit = useStableHandler(async (anchorId: string, newText: string) => {
     if (!model) return false;
     const out = await hubClient.applyManualEdit(model.docId, anchorId, newText);
-    setModel(out.model);
-    setSnapshot(out.snapshot);
-    setAudit(out.audit);
+    applyDocState(out);
     if (out.result.status === 'rejected') {
       notify(out.result.reason || 'Nie udało się zapisać edycji ręcznej.', 'error');
       return false;
@@ -781,9 +794,7 @@ export default function App() {
   const handleResolveComment = useStableHandler(async (commentId: string, resolved: boolean) => {
     if (!model) return;
     const out = await hubClient.resolveComment(model.docId, commentId, resolved);
-    setModel(out.model);
-    setSnapshot(out.snapshot);
-    setAudit(out.audit);
+    applyDocState(out);
   });
 
   // R4g D9: the whole thread of the assistant goes after the lawyer confirms the numbers the hub counted in the file.
@@ -805,9 +816,7 @@ export default function App() {
       if (!/Potwierdź usunięcie/.test(numbers)) throw new Error(numbers || 'Nie udało się usunąć wątku komentarzy.');
       if (!window.confirm(`${numbers.replace(' Potwierdź usunięcie.', '').replace(/\.$/, '')}. Usunąć cały wątek? Tej operacji nie można cofnąć.`)) return;
       const out = await hubClient.deleteAssistantCommentThread(model.docId, key, true);
-      setModel(out.model);
-      setSnapshot(out.snapshot);
-      setAudit(out.audit);
+      applyDocState(out);
       setLogs(out.logs ?? []);
       notify('Usunięto wątek komentarzy Asystenta.');
     } catch (err) {
@@ -824,9 +833,7 @@ export default function App() {
     }
     try {
       const out = await hubClient.setCommentInternal(model.docId, commentId, internal);
-      setModel(out.model);
-      setSnapshot(out.snapshot);
-      setAudit(out.audit);
+      applyDocState(out);
       setLogs(out.logs ?? []);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Nie udało się oznaczyć komentarza.', 'error');
@@ -843,9 +850,7 @@ export default function App() {
         return;
       }
       const out = await hubClient.setAuthorAlias(model.docId, alias, treatAsOwn);
-      setModel(out.model);
-      setSnapshot(out.snapshot);
-      setAudit(out.audit);
+      applyDocState(out);
       setLogs(out.logs ?? []);
       notify(
         treatAsOwn
@@ -865,9 +870,7 @@ export default function App() {
     const beforeVisible = reviewFlow.beginChangeDecision(changeId);
     try {
       const out = await hubClient.resolveChange(model.docId, changeId, 'accept');
-      setModel(out.model);
-      setSnapshot(out.snapshot);
-      setAudit(out.audit);
+      applyDocState(out);
       reviewFlow.afterChangeDecision(changeId, out.result.status, beforeVisible, out.snapshot.trackedChanges, options);
       notify(
         out.result.status === 'applied'
@@ -886,9 +889,7 @@ export default function App() {
     const beforeVisible = reviewFlow.beginChangeDecision(changeId);
     try {
       const out = await hubClient.resolveChange(model.docId, changeId, 'reject');
-      setModel(out.model);
-      setSnapshot(out.snapshot);
-      setAudit(out.audit);
+      applyDocState(out);
       reviewFlow.afterChangeDecision(changeId, out.result.status, beforeVisible, out.snapshot.trackedChanges, options);
       notify(
         out.result.status === 'applied'
@@ -978,9 +979,7 @@ export default function App() {
   const handleAcceptAllByAuthor = async (author: string) => {
     if (!model) return;
     const out = await hubClient.acceptAllChanges(model.docId, author);
-    setModel(out.model);
-    setSnapshot(out.snapshot);
-    setAudit(out.audit);
+    applyDocState(out);
     setActiveChangeId(null);
     notify(
       out.decisionMessage,
@@ -991,9 +990,7 @@ export default function App() {
   const handleRejectAllByAuthor = async (author: string) => {
     if (!model) return;
     const out = await hubClient.rejectAllChanges(model.docId, author);
-    setModel(out.model);
-    setSnapshot(out.snapshot);
-    setAudit(out.audit);
+    applyDocState(out);
     setActiveChangeId(null);
     notify(
       out.decisionMessage,
@@ -1069,9 +1066,7 @@ export default function App() {
       const reloaded = await hubClient.reloadDocument(model.docId, confirm);
       setExternalChange(null);
       setShowExportModal(false);
-      setModel(reloaded.model);
-      setSnapshot(reloaded.snapshot);
-      setAudit(reloaded.audit);
+      applyDocState(reloaded);
       setLogs(reloaded.logs ?? []);
       setActiveChangeId(null);
       setReloadNonce((n) => n + 1);
@@ -2015,9 +2010,7 @@ export default function App() {
             setRedlinePreview(null);
             setRedlineActiveChangeId(null);
             setExternalChange(opened.externalChange ?? null);
-            setModel(opened.model);
-            setSnapshot(opened.snapshot);
-            setAudit(opened.audit);
+            applyDocState(opened);
             setLogs(opened.logs ?? []);
             setActiveChangeId(null);
             notify(`Otwarto dokument: ${opened.model.fileName}`);
@@ -2027,9 +2020,7 @@ export default function App() {
             setRedlinePreview(null);
             setRedlineActiveChangeId(null);
             setExternalChange(null);
-            setModel(uploaded.model);
-            setSnapshot(uploaded.snapshot);
-            setAudit(uploaded.audit);
+            applyDocState(uploaded);
             setLogs(uploaded.logs ?? []);
             setActiveChangeId(null);
             void refreshWorkspaceList();
@@ -2040,9 +2031,7 @@ export default function App() {
             setRedlinePreview(null);
             setRedlineActiveChangeId(null);
             setExternalChange(null);
-            setModel(reset.model);
-            setSnapshot(reset.snapshot);
-            setAudit(reset.audit);
+            applyDocState(reset);
             setLogs(reset.logs ?? []);
             setActiveChangeId(null);
             setReloadNonce((n) => n + 1);
@@ -2059,9 +2048,7 @@ export default function App() {
             setRedlinePreview(null);
             setRedlineActiveChangeId(null);
             setExternalChange(null);
-            setModel(created.model);
-            setSnapshot(created.snapshot);
-            setAudit(created.audit);
+            applyDocState(created);
             setLogs(created.logs ?? []);
             setActiveChangeId(null);
             setFormattingOpen(true);

@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export const TEST_GLOBS = [
+  'src/api/*.test.ts',
   'src/core/*.test.ts',
   'src/components/*.test.ts',
   'src/hub/*.test.ts',

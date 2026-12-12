@@ -21,7 +21,16 @@ import type {
   WorkspaceFileSummary,
 } from '../core/types';
 
-export interface ActiveSessionPayload {
+/**
+ * PR4: the stamp of a `doc:state` (WebSocket envelope or HTTP answer carrying model/snapshot/audit).
+ * `stateSeq` grows per document within one hub process (`hubEpoch`); see src/api/doc-state-gate.ts.
+ */
+export interface StateStamp {
+  stateSeq?: number;
+  hubEpoch?: string;
+}
+
+export interface ActiveSessionPayload extends StateStamp {
   docId: string;
   model: DocumentModel;
   snapshot: DocumentSnapshot;
@@ -41,7 +50,7 @@ export interface BootstrapInfo {
   engine?: 'ooxml' | 'folio';
 }
 
-export interface HubWsEvent {
+export interface HubWsEvent extends StateStamp {
   type: string;
   docId?: string;
   payload: unknown;
@@ -58,7 +67,7 @@ export type EditorSaveOutcome =
 export const SESSION_LOST_MESSAGE =
   'Hub został uruchomiony ponownie i nie rozpoznaje tej karty (sesja przeglądarki wygasła). Otwórz nowy adres z #token=… wypisany przez Hub albo poleceniem „lex-docx-mcp --print-url”.';
 
-interface RevisionResponse {
+interface RevisionResponse extends StateStamp {
   decisionMessage: string;
   model: DocumentModel;
   snapshot: DocumentSnapshot;
@@ -420,7 +429,7 @@ class HubApiClient {
     docId: string,
     anchorId: string,
     newText: string
-  ): Promise<{ result: ApplyResult; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
+  ): Promise<{ result: ApplyResult; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport } & StateStamp> {
     const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/manual-edit`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
@@ -485,7 +494,7 @@ class HubApiClient {
     docId: string,
     commentId: string,
     confirm: boolean
-  ): Promise<{ removedComments: number; removedRepliesByOthers: number; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport; logs: SessionLogEntry[] }> {
+  ): Promise<{ removedComments: number; removedRepliesByOthers: number; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport; logs: SessionLogEntry[] } & StateStamp> {
     const res = await fetch(
       `/api/documents/${encodeURIComponent(docId)}/comments/${encodeURIComponent(commentId)}/delete-thread`,
       { method: 'POST', headers: this.headers({ 'Content-Type': 'application/json' }), credentials: 'same-origin', body: JSON.stringify({ confirm }) }
@@ -500,7 +509,7 @@ class HubApiClient {
     docId: string,
     commentId: string,
     internal: boolean
-  ): Promise<{ model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport; logs: SessionLogEntry[] }> {
+  ): Promise<{ model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport; logs: SessionLogEntry[] } & StateStamp> {
     const res = await fetch(
       `/api/documents/${encodeURIComponent(docId)}/comments/${encodeURIComponent(commentId)}/internal`,
       { method: 'POST', headers: this.headers({ 'Content-Type': 'application/json' }), credentials: 'same-origin', body: JSON.stringify({ internal }) }
@@ -525,7 +534,7 @@ class HubApiClient {
     snapshot: DocumentSnapshot;
     audit: LegalAuditReport;
     logs: SessionLogEntry[];
-  }> {
+  } & StateStamp> {
     const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/author-aliases`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -540,7 +549,7 @@ class HubApiClient {
     docId: string,
     commentId: string,
     resolved: boolean
-  ): Promise<{ model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
+  ): Promise<{ model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport } & StateStamp> {
     const res = await fetch(
       `/api/documents/${encodeURIComponent(docId)}/comments/${encodeURIComponent(commentId)}/resolve`,
       {

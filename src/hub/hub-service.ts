@@ -273,6 +273,12 @@ export class LexDocxHubService {
   private savedFrom = new Map<string, { revision: number; sha256: string }>();
   private originalBytes = new Map<string, Buffer>();
   private audits = new Map<string, LegalAuditReport>();
+  /** PR4: identity of this hub process; a client seeing a new epoch must not compare stateSeq with the old one. */
+  readonly hubEpoch: string = crypto.randomUUID();
+  /** PR4: per document, the monotonic sequence number of the last `doc:state` emitted. */
+  private stateSeq = new Map<string, number>();
+  /** PR4: the stateSeq stamped when a snapshot object was emitted (HTTP responses reuse it). */
+  private snapshotSeq = new WeakMap<DocumentSnapshot, number>();
   /** Memo key of the report in `audits`: same model/blocks/comments, docRevision, open flags, checks and options => same report. */
   private auditMemo = new Map<string, {
     model: DocumentModel;
@@ -441,6 +447,30 @@ export class LexDocxHubService {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /**
+   * PR4: the one way to publish document state. Bumps the per-document stateSeq, remembers it for the snapshot
+   * (so the HTTP response carrying the same snapshot gets the same stamp) and stores the audit report.
+   */
+  private emitState(docId: string, model: DocumentModel, snapshot: DocumentSnapshot, audit: LegalAuditReport): number {
+    const seq = (this.stateSeq.get(docId) ?? 0) + 1;
+    this.stateSeq.set(docId, seq);
+    this.snapshotSeq.set(snapshot, seq);
+    this.audits.set(docId, audit);
+    this.emit({ type: 'doc:state', docId, stateSeq: seq, hubEpoch: this.hubEpoch, payload: { model, snapshot, audit } });
+    return seq;
+  }
+
+  /** PR4: the state stamp of a snapshot emitted by this hub (stateSeq is absent when the snapshot was never emitted). */
+  stateStampOf(snapshot: DocumentSnapshot): { stateSeq?: number; hubEpoch: string } {
+    const stateSeq = this.snapshotSeq.get(snapshot);
+    return stateSeq === undefined ? { hubEpoch: this.hubEpoch } : { stateSeq, hubEpoch: this.hubEpoch };
+  }
+
+  /** PR4: the stateSeq of the last `doc:state` emitted for a document (0 when none yet). */
+  currentStateSeq(docId: string): number {
+    return this.stateSeq.get(docId) ?? 0;
   }
 
   private emit(event: HubEvent): void {
@@ -970,7 +1000,7 @@ export class LexDocxHubService {
       if (changed) {
         this.emit({ type: 'doc:external_change', docId, payload: changed });
       }
-      this.emit({ type: 'doc:state', docId, payload: { model: live, snapshot, audit } });
+      this.emitState(docId, live, snapshot, audit);
       return {
         docId,
         fileName,
@@ -1040,7 +1070,7 @@ export class LexDocxHubService {
     this.activeDocId = docId;
     this.audits.set(docId, audit);
 
-    this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+    this.emitState(docId, model, snapshot, audit);
 
     return {
       docId,
@@ -1700,7 +1730,7 @@ export class LexDocxHubService {
         status: 'applied',
         summary: `Przeładowano dokument z dysku (${path.basename(sourcePath)}, rev.${model.docRevision}).`,
       });
-      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emitState(docId, model, snapshot, audit);
       this.emit({ type: 'doc:revision', docId, payload: { docRevision: model.docRevision, savedAt: model.lastCheckpointAt } });
 
       return {
@@ -1728,7 +1758,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emitState(docId, model, snapshot, audit);
       return model;
     });
   }
@@ -1750,7 +1780,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emitState(docId, model, snapshot, audit);
       return { result: res, model, snapshot, audit };
     });
   }
@@ -1832,7 +1862,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emitState(docId, model, snapshot, audit);
       const place = targetChange?.locationLabel;
       const reasonNamesPlace = Boolean(res.reason && place && res.reason.includes(place));
       const decisionMessage = decision
@@ -1913,7 +1943,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emitState(docId, model, snapshot, audit);
       return { count, listedCount, unresolved, decision, decisionMessage, model, snapshot, audit };
     });
   }
@@ -1935,7 +1965,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emitState(docId, model, snapshot, audit);
       return { model, snapshot, audit };
     });
   }
@@ -2085,7 +2115,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(next);
       const audit = this.auditFor(docId, next.projection);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model: next.projection, snapshot, audit } });
+      this.emitState(docId, next.projection, snapshot, audit);
       return { removedComments: left.removed, removedRepliesByOthers: left.removed - left.removedAssistant, model: next.projection, snapshot, audit };
     });
   }
@@ -2118,7 +2148,7 @@ export class LexDocxHubService {
         const snapshot = await this.snapshotOf(session);
         const audit = this.auditFor(docId, model);
         this.audits.set(docId, audit);
-        this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        this.emitState(docId, model, snapshot, audit);
         return { model, snapshot, audit };
       }
       const identity = [...byWid.values()].find((candidate) => candidate.id === commentId) ?? byWid.get(this.byteCommentId(session, commentId).replace(/^c_/, ''));
@@ -2138,7 +2168,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emitState(docId, model, snapshot, audit);
       return { model, snapshot, audit };
     });
   }
@@ -2218,7 +2248,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(session, 'full');
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+      this.emitState(docId, model, snapshot, audit);
       return {
         docId,
         alias,
@@ -3925,7 +3955,7 @@ export class LexDocxHubService {
           const snapshot = await this.snapshotOf(session);
           const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
-          this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+          this.emitState(docId, model, snapshot, audit);
         }
         return result;
       }
@@ -3981,7 +4011,7 @@ export class LexDocxHubService {
           const snapshot = await this.snapshotOf(session);
           const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
-          this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+          this.emitState(docId, model, snapshot, audit);
         }
         return result;
       }
@@ -4035,7 +4065,7 @@ export class LexDocxHubService {
           const snapshot = await this.snapshotOf(session);
           const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
-          this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+          this.emitState(docId, model, snapshot, audit);
         }
         return result;
       }
@@ -4101,7 +4131,7 @@ export class LexDocxHubService {
         const snapshot = await this.snapshotOf(session);
         const audit = this.auditFor(docId, model);
         this.audits.set(docId, audit);
-        this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        this.emitState(docId, model, snapshot, audit);
         return res;
       }
 
@@ -4120,7 +4150,7 @@ export class LexDocxHubService {
         });
         const snapshot = await this.snapshotOf(session);
         const audit = this.auditFor(docId, model);
-        this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
+        this.emitState(docId, model, snapshot, audit);
         return saved;
       }
 
@@ -4512,7 +4542,7 @@ export class LexDocxHubService {
       const snapshot = await this.snapshotOf(next);
       const audit = this.auditFor(docId, next.projection);
       this.audits.set(docId, audit);
-      this.emit({ type: 'doc:state', docId, payload: { model: next.projection, snapshot, audit } });
+      this.emitState(docId, next.projection, snapshot, audit);
       return { status: 'applied' as const, docRevision: next.projection.docRevision };
     });
   }

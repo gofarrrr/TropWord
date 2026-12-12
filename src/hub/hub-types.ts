@@ -87,6 +87,10 @@ export interface CommentIdentity {
 export interface HubEvent {
   type: 'doc:state' | 'audit:report' | 'session:log' | 'clients:count' | 'doc:revision' | 'editor:flush' | 'editor:release' | 'doc:external_change';
   docId?: string;
+  /** PR4: per-document monotonic sequence number of a `doc:state` event (envelope only, never in the payload). */
+  stateSeq?: number;
+  /** PR4: identity of the hub process that stamped `stateSeq`; a new epoch means the hub restarted. */
+  hubEpoch?: string;
   payload: unknown;
 }
 

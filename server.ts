@@ -23,7 +23,7 @@ import { COMPARE_WORKER_ERROR_MESSAGE, COMPARE_WORKER_SHUTDOWN_MESSAGE } from '.
 import { PDF_WORKER_ERROR_MESSAGE } from './src/hub/pdf-runner';
 import type { EngineKind } from './src/core/engine-session';
 import { EDITOR_FLUSH_TIMEOUT_MS, type EditorFlushAck } from './src/hub/editor-sync';
-import { EXPORT_OPTION_KEYS, type WorkMode } from './src/core/types';
+import { EXPORT_OPTION_KEYS, type DocumentSnapshot, type WorkMode } from './src/core/types';
 
 /**
  * Directory of this package (not the process cwd): the built UI lives in `<packageRoot>/dist`. Found by walking up
@@ -208,6 +208,16 @@ export async function createServer({
 
   const hub = new LexDocxHubService(WORKSPACE_DIR, author, engine);
   const DEFAULT_AUTHOR = hub.defaultAuthor;
+  /**
+   * PR4: stamps an HTTP answer carrying `{ model, snapshot, audit }` with the `stateSeq`/`hubEpoch` of the `doc:state`
+   * the hub emitted for that same snapshot, so the window drops the WebSocket copy of it (or this copy) as a duplicate.
+   * An answer without a snapshot, or with one the hub never emitted, is returned with `hubEpoch` only (always applied).
+   */
+  const withStateStamp = <T extends object>(out: T): T & { stateSeq?: number; hubEpoch?: string } => {
+    const snapshot = (out as { snapshot?: unknown }).snapshot;
+    if (!snapshot || typeof snapshot !== 'object') return out;
+    return { ...out, ...hub.stateStampOf(snapshot as DocumentSnapshot) };
+  };
   if (demo) await hub.ensureSampleContracts();
 
   // Open the primary Polish IT contract on startup so workspace is immediately live
@@ -484,14 +494,14 @@ export async function createServer({
         const overwrite = req.headers['x-lexdocx-overwrite'] === 'yes';
         const saved = await hub.saveUploadedDocx(decodedName, buffer, { overwrite });
         const opened = await hub.openDocument(saved.relativePath, 'review');
-        res.json({
+        res.json(withStateStamp({
           file: saved,
           docId: opened.docId,
           model: opened.model,
           snapshot: opened.snapshot,
           audit: opened.audit,
           logs: hub.getSessionLogs(opened.docId),
-        });
+        }));
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd wczytywania pliku .docx' });
       }
@@ -508,7 +518,7 @@ export async function createServer({
         template: template as import('./src/core/document-templates').DocumentTemplateId,
         fontPreset: fontPreset as import('./src/core/document-templates').DocumentFontPreset,
       });
-      res.status(201).json(created);
+      res.status(201).json(withStateStamp(created));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się utworzyć nowego dokumentu.' });
     }
@@ -534,7 +544,7 @@ export async function createServer({
       const filePath = String(req.body?.filePath || '');
       const mode: WorkMode = req.body?.mode === 'draft' ? 'draft' : 'review';
       const opened = await hub.openDocument(filePath, mode);
-      res.json({
+      res.json(withStateStamp({
         docId: opened.docId,
         restoredFromCheckpoint: opened.restoredFromCheckpoint,
         model: opened.model,
@@ -542,7 +552,7 @@ export async function createServer({
         audit: opened.audit,
         logs: hub.getSessionLogs(opened.docId),
         ...(opened.externalChange ? { externalChange: opened.externalChange } : {}),
-      });
+      }));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się otworzyć dokumentu.' });
     }
@@ -561,11 +571,11 @@ export async function createServer({
         return;
       }
       const reloaded = await hub.reloadDocument(docId, { confirm: req.body?.confirm === true });
-      res.json({
+      res.json(withStateStamp({
         ok: true,
         ...reloaded,
         logs: hub.getSessionLogs(reloaded.docId),
-      });
+      }));
     } catch (err) {
       if (err instanceof ReloadConfirmationRequiredError) {
         res.status(409).json({
@@ -605,6 +615,8 @@ export async function createServer({
       res.json({ active: null });
       return;
     }
+    // PR4: read the stamp before building the snapshot, so a state emitted meanwhile is never shadowed by this one.
+    const stateSeq = hub.currentStateSeq(activeId);
     const snapshot = await hub.executeMcpTool('inspect_document', { docId: activeId });
     const audit = hub.getAudit(activeId);
     const externalChange = hub.checkExternalChange(activeId, 'watch');
@@ -615,6 +627,8 @@ export async function createServer({
         snapshot,
         audit,
         logs: hub.getSessionLogs(activeId),
+        ...(stateSeq > 0 ? { stateSeq } : {}),
+        hubEpoch: hub.hubEpoch,
         ...(externalChange ? { externalChange } : {}),
       },
     });
@@ -635,7 +649,7 @@ export async function createServer({
       const anchorId = String(req.body?.anchorId || '');
       const newText = typeof req.body?.newText === 'string' ? req.body.newText : '';
       const out = await hub.applyManualEdit(req.params.docId, anchorId, newText);
-      res.json(out);
+      res.json(withStateStamp(out));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd ręcznej edycji.' });
     }
@@ -655,7 +669,7 @@ export async function createServer({
     try {
       const action = req.params.action === 'reject' ? 'reject' : 'accept';
       const out = await hub.resolveChange(req.params.docId, req.params.changeId, action);
-      res.json(out);
+      res.json(withStateStamp(out));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd obsługi zmiany.' });
     }
@@ -667,7 +681,7 @@ export async function createServer({
       const out = req.params.action === 'reject-all'
         ? await hub.rejectAllChanges(req.params.docId, onlyAuthor ?? '')
         : await hub.acceptAllChanges(req.params.docId, onlyAuthor);
-      res.json(out);
+      res.json(withStateStamp(out));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd obsługi zmiany.' });
     }
@@ -677,7 +691,7 @@ export async function createServer({
     try {
       const resolved = Boolean(req.body?.resolved);
       const out = await hub.resolveCommentThread(req.params.docId, req.params.commentId, resolved);
-      res.json(out);
+      res.json(withStateStamp(out));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd aktualizacji komentarza.' });
     }
@@ -687,7 +701,7 @@ export async function createServer({
   app.post('/api/documents/:docId/comments/:commentId/delete-thread', requireAuth, async (req, res) => {
     try {
       const out = await hub.deleteAssistantCommentThread(req.params.docId, req.params.commentId, req.body?.confirm === true);
-      res.json({ ...out, logs: hub.getSessionLogs(req.params.docId) });
+      res.json(withStateStamp({ ...out, logs: hub.getSessionLogs(req.params.docId) }));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się usunąć wątku komentarzy.' });
     }
@@ -697,7 +711,7 @@ export async function createServer({
   app.post('/api/documents/:docId/comments/:commentId/internal', requireAuth, async (req, res) => {
     try {
       const out = await hub.setCommentInternal(req.params.docId, req.params.commentId, req.body?.internal as boolean);
-      res.json({ ...out, logs: hub.getSessionLogs(req.params.docId) });
+      res.json(withStateStamp({ ...out, logs: hub.getSessionLogs(req.params.docId) }));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się oznaczyć komentarza.' });
     }
@@ -717,7 +731,7 @@ export async function createServer({
       }
       const treatAsOwn = req.body?.treatAsOwn !== false;
       const out = await hub.setAuthorAlias(req.params.docId, alias, treatAsOwn);
-      res.json({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) });
+      res.json(withStateStamp({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) }));
     } catch (err) {
       if (err instanceof DocumentNotFoundError) {
         res.status(404).json({ ok: false, code: err.code, error: err.message });
@@ -730,7 +744,7 @@ export async function createServer({
   app.post('/api/documents/:docId/reset', requireAuth, async (req, res) => {
     try {
       const out = await hub.resetToOriginal(req.params.docId);
-      res.json({ ...out, logs: hub.getSessionLogs(out.model.docId) });
+      res.json(withStateStamp({ ...out, logs: hub.getSessionLogs(out.model.docId) }));
     } catch (err) {
       if (err instanceof ExternalChangeError) {
         res.status(409).json({ error: err.message, code: err.code, externalChange: err.info });
