@@ -1,0 +1,112 @@
+import { polishCount } from '../../core/polish';
+import type { ReviewHandoffExportInfo } from './inspector-format';
+
+interface HandoffStepsProps {
+  trackedChangesCount: number;
+  auditTotalCount: number;
+  auditPreSendCount: number;
+  exportInfo?: ReviewHandoffExportInfo;
+  handoffExportNotices: readonly string[];
+  onShowAll: () => void;
+  onOpenAudit: () => void;
+  onOpenExportModal?: () => void;
+}
+
+/** Calm review hand-off card: Zmiany Asystenta → Audyt przed wysłaniem → Eksport. */
+export function HandoffSteps({
+  trackedChangesCount,
+  auditTotalCount,
+  auditPreSendCount,
+  exportInfo,
+  handoffExportNotices,
+  onShowAll,
+  onOpenAudit,
+  onOpenExportModal,
+}: HandoffStepsProps) {
+  return (
+                <div
+                  data-testid="review-handoff-card"
+                  className="bg-paper border border-rule rounded-ui p-3 space-y-2.5 text-label"
+                >
+                  {/* Step 1: Zmiany Asystenta */}
+                  <div className="space-y-1">
+                    <div className="flex items-start gap-2">
+                      <span className="font-mono text-meta text-muted shrink-0 leading-5" aria-hidden="true">
+                        ✓
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-medium text-heading">
+                          {trackedChangesCount > 0
+                            ? 'Brak otwartych zmian Asystenta'
+                            : 'Brak otwartych propozycji zmian'}
+                        </p>
+                        <p className="text-meta text-muted leading-relaxed">
+                          {trackedChangesCount > 0
+                            ? `Zmiany Asystenta rozstrzygnięte · zostało: ${polishCount(trackedChangesCount, 'zmiana innego autora', 'zmiany innych autorów', 'zmian innych autorów')}. Wybierz „Wszystkie”, aby zobaczyć zmiany pozostałych autorów.`
+                            : 'Wszystkie zmiany zostały rozstrzygnięte.'}
+                        </p>
+                        {trackedChangesCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onShowAll()}
+                            className="inline-flex items-center px-2 py-0.5 text-meta font-medium action-secondary transition-colors"
+                          >
+                            {`Pokaż Wszystkie (${trackedChangesCount})`}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Step 2: Audyt przed wysłaniem */}
+                  <div className="pt-2.5 border-t border-rule flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-heading">Audyt przed wysłaniem</p>
+                      <p className="text-meta text-muted tabular-nums">
+                        {auditTotalCount === 0
+                          ? 'Uwagi audytu: 0'
+                          : auditPreSendCount > 0
+                            ? `Uwagi audytu: ${auditTotalCount} (przed wysłaniem: ${auditPreSendCount})`
+                            : `Uwagi audytu: ${auditTotalCount}`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onOpenAudit}
+                      className="px-2.5 py-1 text-meta font-medium action-secondary transition-colors shrink-0"
+                    >
+                      Otwórz audyt
+                    </button>
+                  </div>
+
+                  {/* Step 3: Eksport */}
+                  <div className="pt-2.5 border-t border-rule space-y-1.5">
+                    <p className="font-medium text-heading">Eksport</p>
+                    {exportInfo && !exportInfo.ready ? (
+                      <p className="text-meta text-muted">Sprawdzam warunki eksportu…</p>
+                    ) : handoffExportNotices.length > 0 ? (
+                      <ul className="space-y-0.5 text-meta text-muted">
+                        {handoffExportNotices.map((item) => (
+                          <li key={item}>· {item}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-meta text-muted">
+                        Gotowe do wygenerowania pliku .klient.docx lub .final.docx.
+                      </p>
+                    )}
+                    {onOpenExportModal && (
+                      <button
+                        type="button"
+                        data-testid="handoff-export-btn"
+                        aria-label="Otwórz okno eksportu"
+                        onClick={onOpenExportModal}
+                        className="px-2.5 py-1 text-meta font-medium action-secondary transition-colors"
+                      >
+                        Eksportuj dla klienta
+                      </button>
+                    )}
+                  </div>
+                </div>
+  );
+}
