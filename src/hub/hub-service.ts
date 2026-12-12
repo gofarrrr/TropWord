@@ -67,12 +67,13 @@ import { buildCleanExportAliasHint, detectAuthorAliasWarnings } from '../core/au
 
 import {
   buildInitialVerifications,
+  countOpenVerificationFlags,
+  DEFAULT_AUDIT_CHECKS,
   formatVerificationDisplay,
   hasOpenVerificationFlag,
   isVerificationOpen,
   normalizeCitationVerifications,
   runLegalAudit,
-  countOpenVerificationFlags,
 } from '../core/legal-audit';
 import { flaggedChangeIds } from '../core/export-gate';
 import { changeFingerprint } from './change-fingerprint';
@@ -614,8 +615,16 @@ export class LexDocxHubService {
   private savedFrom = new Map<string, { revision: number; sha256: string }>();
   private originalBytes = new Map<string, Buffer>();
   private audits = new Map<string, LegalAuditReport>();
-  /** Memo key of the report in `audits`: same model object, docRevision, open flags, checks and options => same report. */
-  private auditMemo = new Map<string, { model: DocumentModel; docRevision: number; flags: number; key: string; report: LegalAuditReport }>();
+  /** Memo key of the report in `audits`: same model/blocks/comments, docRevision, open flags, checks and options => same report. */
+  private auditMemo = new Map<string, {
+    model: DocumentModel;
+    blocks: DocumentModel['blocks'];
+    comments: DocumentModel['comments'];
+    docRevision: number;
+    flags: number;
+    key: string;
+    report: LegalAuditReport;
+  }>();
   private logs = new Map<string, SessionLogEntry[]>();
   private decisions = new Map<string, LawyerDecisionRecord[]>();
   private internalComments = new Map<string, InternalCommentMark[]>();
@@ -1176,17 +1185,32 @@ export class LexDocxHubService {
   }
 
   private auditFor(docId: string, model: DocumentModel, checks?: AuditCheckType[], options?: { includeOrphanSpaces?: boolean }): LegalAuditReport {
-    const key = `${checks ? checks.join(',') : '*'}|${options?.includeOrphanSpaces === true ? 'orphans' : ''}`;
+    const resolvedChecks = checks && checks.length > 0 ? checks : DEFAULT_AUDIT_CHECKS;
+    const key = `${resolvedChecks.join(',')}|${options?.includeOrphanSpaces === true ? 'orphans' : ''}`;
     const flags = countOpenVerificationFlags(model);
     const memo = this.auditMemo.get(docId);
     if (
-      memo && memo.model === model && memo.docRevision === model.docRevision && memo.flags === flags && memo.key === key &&
+      memo &&
+      memo.model === model &&
+      memo.blocks === model.blocks &&
+      memo.comments === model.comments &&
+      memo.docRevision === model.docRevision &&
+      memo.flags === flags &&
+      memo.key === key &&
       this.audits.get(docId) === memo.report
     ) {
       return memo.report;
     }
-    const report = runLegalAudit(model, checks, options);
-    this.auditMemo.set(docId, { model, docRevision: model.docRevision, flags, key, report });
+    const report = runLegalAudit(model, resolvedChecks, options);
+    this.auditMemo.set(docId, {
+      model,
+      blocks: model.blocks,
+      comments: model.comments,
+      docRevision: model.docRevision,
+      flags,
+      key,
+      report,
+    });
     return report;
   }
 

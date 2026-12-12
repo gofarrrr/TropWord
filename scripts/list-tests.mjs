@@ -8,7 +8,7 @@
  *     only run it when installed. They run in the `test-soffice` job, the only one that installs libreoffice-writer,
  *     so an optional LibreOffice check is never skipped silently on CI.
  *   - `plain`: everything else (the sharded `test` / `test-ooxml` jobs, no LibreOffice).
- * The buckets are disjoint and together are exactly `all` (scripts/list-tests.test.ts checks it).
+ * The buckets are disjoint and together are exactly `all` (scripts/prebuilt.test.ts checks it).
  *
  * Usage: node scripts/list-tests.mjs [all|plain|soffice]   (prints one path per line)
  */

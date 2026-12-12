@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
+import { TEST_GLOBS } from '../../scripts/list-tests.mjs';
 
 test('F16 npm test includes core, hub and server suites and npm has a matching lockfile', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  const testCommand = pkg.scripts.test.split(/\s+/);
+  assert.equal(pkg.scripts.test, 'node scripts/run-tests.mjs');
   for (const suite of ['src/core/*.test.ts', 'src/hub/*.test.ts', 'src/server/*.test.ts']) {
-    assert.ok(testCommand.includes(suite), `Missing npm test suite: ${suite}`);
+    assert.ok(TEST_GLOBS.includes(suite), `Missing npm test suite: ${suite}`);
   }
   const lock = JSON.parse(fs.readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8'));
   assert.equal(lock.packages[''].devDependencies.esbuild, pkg.devDependencies.esbuild);
