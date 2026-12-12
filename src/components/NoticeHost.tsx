@@ -1,0 +1,61 @@
+import { useSyncExternalStore } from 'react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { dismissNotice, getNoticeSnapshot, subscribeNotice } from '../app/notice-store';
+
+interface NoticeHostProps {
+  /** `banner`: high-contrast top banner for error notices. `toast`: floating bottom-center info toast inside the canvas column. */
+  variant: 'banner' | 'toast';
+  /** Banner only: hide an error that duplicates the external-change banner. */
+  suppressExternalChangeDuplicate?: boolean;
+}
+
+export function NoticeHost({ variant, suppressExternalChangeDuplicate = false }: NoticeHostProps) {
+  const notice = useSyncExternalStore(subscribeNotice, getNoticeSnapshot, getNoticeSnapshot);
+  if (!notice) return null;
+
+  if (variant === 'banner') {
+    if (notice.kind !== 'error') return null;
+    if (suppressExternalChangeDuplicate && /zmienił się na dysku poza TropWord|usunięty z dysku/i.test(notice.message)) {
+      return null;
+    }
+    return (
+      <div
+        role="status"
+        className="shrink-0 px-4 lg:px-6 py-2 text-label flex items-start justify-between gap-3 border-b bg-danger-soft text-danger border-danger-strong"
+      >
+        <div className="flex items-start gap-2 min-w-0">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-danger" aria-hidden="true" />
+          <span className="leading-snug break-words">{notice.message}</span>
+        </div>
+        <button
+          type="button"
+          onClick={dismissNotice}
+          aria-label="Zamknij komunikat"
+          className="p-1 rounded-ui hover:bg-danger-strong/50 shrink-0 transition-colors"
+        >
+          <X className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    );
+  }
+
+  if (notice.kind !== 'info') return null;
+  return (
+    <div
+      role="status"
+      data-testid="info-toast"
+      className="absolute bottom-14 left-1/2 -translate-x-1/2 z-50 max-w-[min(480px,calc(100%-2rem))] bg-tooltip text-on-tooltip border border-white/10 rounded-full shadow-dialog px-3.5 py-2 text-label flex items-center gap-2.5"
+    >
+      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-confirm-dot" aria-hidden="true" />
+      <span className="truncate">{notice.message}</span>
+      <button
+        type="button"
+        onClick={dismissNotice}
+        aria-label="Zamknij komunikat"
+        className="p-0.5 rounded-full opacity-75 hover:opacity-100 shrink-0 transition-opacity"
+      >
+        <X className="w-3.5 h-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  );
+}

@@ -1,0 +1,215 @@
+import { useRef, useState, type MutableRefObject } from 'react';
+import type {
+  CompareWorkspaceResult,
+  DocumentModel,
+  ExternalChangeNotice,
+  WorkspaceFileSummary,
+} from '../core/types';
+import { hubClient } from '../api/hub-client';
+import type { DiskCompareContext, OpenChangesChoice } from '../components/CompareVersionsModal';
+import { pushNotice as notify } from './notice-store';
+
+interface UseCompareFlowArgs {
+  model: DocumentModel | null;
+  externalChange: ExternalChangeNotice | null;
+  setWorkspaceFiles: (files: WorkspaceFileSummary[]) => void;
+  setWorkspaceDir: (dir: string) => void;
+  refreshWorkspaceList: () => Promise<void>;
+  /** Assigned by App after render (it needs the editor ref); returns the unsaved window bytes, if any. */
+  captureWindowBytesRef: MutableRefObject<() => Promise<Uint8Array | undefined>>;
+}
+
+/** Version-compare modal state (two files, or session vs. disk) and its handlers. */
+export function useCompareFlow({
+  model,
+  externalChange,
+  setWorkspaceFiles,
+  setWorkspaceDir,
+  refreshWorkspaceList,
+  captureWindowBytesRef,
+}: UseCompareFlowArgs) {
+  const [showCompareModal, setShowCompareModal] = useState(false);
+  const showCompareModalRef = useRef(false);
+  showCompareModalRef.current = showCompareModal;
+  const [compareLeft, setCompareLeft] = useState('');
+  const [compareRight, setCompareRight] = useState('');
+  const [compareLeftPolicy, setCompareLeftPolicy] = useState<OpenChangesChoice | null>(null);
+  const [compareRightPolicy, setCompareRightPolicy] = useState<OpenChangesChoice | null>(null);
+  const [compareOverwrite, setCompareOverwrite] = useState(false);
+  const [isComparing, setIsComparing] = useState(false);
+  const [compareResult, setCompareResult] = useState<CompareWorkspaceResult | null>(null);
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [diskCompare, setDiskCompare] = useState<(DiskCompareContext & { target: 'oryginał' | 'kopia robocza' }) | null>(null);
+  const compareSeq = useRef(0);
+  const diskCompareRef = useRef(diskCompare);
+  diskCompareRef.current = diskCompare;
+
+  const resetCompareOutcome = () => {
+    setCompareLeftPolicy(null);
+    setCompareRightPolicy(null);
+    setCompareOverwrite(false);
+    setCompareResult(null);
+    setCompareError(null);
+  };
+
+  /** Drops an in-flight/finished session-vs-disk compare (supersedes any pending result). */
+  const dismissDiskCompare = () => {
+    compareSeq.current += 1;
+    setDiskCompare(null);
+    resetCompareOutcome();
+    setIsComparing(false);
+  };
+
+  const handleOpenCompareModal = async () => {
+    if (diskCompare) dismissDiskCompare();
+    setShowCompareModal(true);
+    try {
+      const ws = await hubClient.listWorkspaceFiles();
+      setWorkspaceFiles(ws.files);
+      setWorkspaceDir(ws.workspaceDir);
+      if (!isComparing) {
+        const paths = new Set(ws.files.map((f) => f.relativePath));
+        const leftValid = compareLeft && paths.has(compareLeft);
+        const rightValid = compareRight && paths.has(compareRight);
+        if (!leftValid || !rightValid) {
+          setCompareLeft(ws.files[0]?.relativePath ?? '');
+          setCompareRight(ws.files[1]?.relativePath ?? '');
+          resetCompareOutcome();
+        }
+      }
+    } catch {
+      // Keep current workspace list if refresh transiently fails.
+    }
+  };
+
+  const executeDiskCompare = async (
+    docId: string,
+    target: 'oryginał' | 'kopia robocza',
+    options: {
+      openChanges?: { left?: OpenChangesChoice; right?: OpenChangesChoice };
+      overwrite?: boolean;
+    } = {},
+  ) => {
+    const seq = ++compareSeq.current;
+    setIsComparing(true);
+    setCompareError(null);
+    try {
+      const windowBytes = await captureWindowBytesRef.current();
+      const res = await hubClient.compareSessionWithDisk(docId, {
+        target,
+        ...(options.openChanges ? { openChanges: options.openChanges } : {}),
+        ...(options.overwrite ? { overwrite: true } : {}),
+        ...(windowBytes ? { windowBytes } : {}),
+      });
+      if (seq !== compareSeq.current) return;
+      setCompareResult(res);
+      if (res.ok) {
+        setCompareOverwrite(false);
+        void refreshWorkspaceList();
+        if (!showCompareModalRef.current) {
+          notify(`Porównanie z dyskiem zakończone: zapisano ${res.outputFileName}.`);
+        }
+      } else if (!showCompareModalRef.current) {
+        notify(res.reason, 'error');
+      }
+    } catch (err) {
+      if (seq !== compareSeq.current) return;
+      const msg = err instanceof Error ? err.message : 'Nie udało się porównać sesji z wersją na dysku.';
+      setCompareError(msg);
+      if (!showCompareModalRef.current) {
+        notify(msg, 'error');
+      }
+    } finally {
+      if (seq === compareSeq.current) setIsComparing(false);
+    }
+  };
+
+  const handleCompareWithDisk = async () => {
+    if (!model || !externalChange || isComparing) return;
+    const target = externalChange.role;
+    const expectedOutputName = `${model.fileName.replace(/\.docx$/i, '')}.redline.docx`;
+    setDiskCompare({
+      target,
+      sessionLabel: `${model.fileName} (sesja w TropWord, rev. ${model.docRevision})`,
+      diskLabel: `${externalChange.fileName} (wersja na dysku — ${target})`,
+      expectedOutputName,
+    });
+    resetCompareOutcome();
+    setShowCompareModal(true);
+    await executeDiskCompare(model.docId, target);
+  };
+
+  const handleRunCompare = async () => {
+    if (isComparing) return;
+    const openChanges =
+      compareLeftPolicy || compareRightPolicy
+        ? {
+            ...(compareLeftPolicy ? { left: compareLeftPolicy } : {}),
+            ...(compareRightPolicy ? { right: compareRightPolicy } : {}),
+          }
+        : undefined;
+    if (diskCompare && model) {
+      await executeDiskCompare(model.docId, diskCompare.target, {
+        openChanges,
+        overwrite: compareOverwrite,
+      });
+      return;
+    }
+    const seq = ++compareSeq.current;
+    setIsComparing(true);
+    setCompareError(null);
+    try {
+      const res = await hubClient.compareWorkspaceDocuments({
+        left: compareLeft,
+        right: compareRight,
+        ...(openChanges ? { openChanges } : {}),
+        ...(compareOverwrite ? { overwrite: true } : {}),
+      });
+      if (seq !== compareSeq.current) return;
+      setCompareResult(res);
+      if (res.ok) {
+        setCompareOverwrite(false);
+        void refreshWorkspaceList();
+        if (!showCompareModalRef.current) {
+          notify(`Porównanie zakończone: zapisano ${res.outputFileName}.`);
+        }
+      } else if (!showCompareModalRef.current) {
+        notify(res.reason, 'error');
+      }
+    } catch (err) {
+      if (seq !== compareSeq.current) return;
+      const msg = err instanceof Error ? err.message : 'Nie udało się porównać wersji dokumentów.';
+      setCompareError(msg);
+      if (!showCompareModalRef.current) {
+        notify(msg, 'error');
+      }
+    } finally {
+      if (seq === compareSeq.current) setIsComparing(false);
+    }
+  };
+
+  return {
+    showCompareModal,
+    setShowCompareModal,
+    compareLeft,
+    setCompareLeft,
+    compareRight,
+    setCompareRight,
+    compareLeftPolicy,
+    setCompareLeftPolicy,
+    compareRightPolicy,
+    setCompareRightPolicy,
+    compareOverwrite,
+    setCompareOverwrite,
+    isComparing,
+    compareResult,
+    compareError,
+    diskCompare,
+    diskCompareRef,
+    resetCompareOutcome,
+    dismissDiskCompare,
+    handleOpenCompareModal,
+    handleCompareWithDisk,
+    handleRunCompare,
+  };
+}

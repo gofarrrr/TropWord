@@ -1,7 +1,6 @@
 import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, Download, Eye, X } from 'lucide-react';
 import type {
-  CompareWorkspaceResult,
   DocumentModel,
   CommentThread,
   DocumentSnapshot,
@@ -11,11 +10,9 @@ import type {
   ExternalChangeNotice,
   LegalAuditReport,
   ParagraphStyle,
-  RedlineFileSummary,
   RedlinePreviewData,
   SessionLogEntry,
   WorkMode,
-  WorkspaceFileSummary,
 } from './core/types';
 import { hubClient, SESSION_LOST_MESSAGE, type HubConnectionState, type StateStamp } from './api/hub-client';
 import { createDocStateGate, type DocStateGate } from './api/doc-state-gate';
@@ -59,7 +56,6 @@ const ExportClientModal = lazy(() => import('./components/ExportClientModal').th
 const McpConnectModal = lazy(() => import('./components/McpConnectModal').then((m) => ({ default: m.McpConnectModal })));
 import { DocumentPickerModal } from './components/DocumentPickerModal';
 const NewDocumentModal = lazy(() => import('./components/NewDocumentModal').then((m) => ({ default: m.NewDocumentModal })));
-import type { DiskCompareContext, OpenChangesChoice } from './components/CompareVersionsModal';
 const CompareVersionsModal = lazy(() => import('./components/CompareVersionsModal').then((m) => ({ default: m.CompareVersionsModal })));
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
 import type { CommandPaletteItem } from './components/CommandPaletteModal';
@@ -68,45 +64,19 @@ import { isEditableTarget } from './components/review-flow';
 import { useReviewFlow } from './components/useReviewFlow';
 import { useStableHandler } from './components/useStableHandler';
 import { isDarkThemeActive, toggleThemePreference } from './theme';
+import { NoticeHost } from './components/NoticeHost';
+import { dismissNotice, dismissNoticeIf, pushNotice } from './app/notice-store';
+import { useCompareFlow } from './app/useCompareFlow';
+import {
+  INSPECTOR_WIDTH_DEFAULT,
+  INSPECTOR_WIDTH_MAX,
+  INSPECTOR_WIDTH_MIN,
+  INSPECTOR_WIDTH_STEP,
+  useInspectorLayout,
+} from './app/useInspectorLayout';
+import { useModalFlags } from './app/useModalFlags';
+import { useWorkspaceFiles } from './app/useWorkspaceFiles';
 
-const INSPECTOR_WIDTH_KEY = 'tropword:inspector-width';
-const INSPECTOR_WIDTH_DEFAULT = 344;
-const INSPECTOR_WIDTH_MIN = 320;
-const INSPECTOR_WIDTH_MAX = 560;
-const INSPECTOR_WIDTH_STEP = 16;
-
-function clampInspectorWidth(value: number): number {
-  const rounded = Math.round(value);
-  if (!Number.isFinite(rounded)) return INSPECTOR_WIDTH_DEFAULT;
-  return Math.min(INSPECTOR_WIDTH_MAX, Math.max(INSPECTOR_WIDTH_MIN, rounded));
-}
-
-function readInspectorWidth(): number {
-  if (typeof window === 'undefined') return INSPECTOR_WIDTH_DEFAULT;
-  try {
-    const raw = window.localStorage.getItem(INSPECTOR_WIDTH_KEY);
-    if (!raw) return INSPECTOR_WIDTH_DEFAULT;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? clampInspectorWidth(parsed) : INSPECTOR_WIDTH_DEFAULT;
-  } catch {
-    return INSPECTOR_WIDTH_DEFAULT;
-  }
-}
-
-function saveInspectorWidth(width: number): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(INSPECTOR_WIDTH_KEY, String(width));
-  } catch {
-    // Ignore storage errors in private/restricted contexts.
-  }
-}
-
-interface NoticeBanner {
-  id: number;
-  kind: 'info' | 'error';
-  message: string;
-}
 
 export default function App() {
   const [loading, setLoading] = useState(true);
@@ -117,7 +87,6 @@ export default function App() {
   const folioRef = useRef<FolioDocumentViewHandle>(null);
   const redlinePreviewRef = useRef<RedlinePreviewHandle>(null);
   const redlineSeq = useRef(0);
-  const [redlineFiles, setRedlineFiles] = useState<RedlineFileSummary[]>([]);
   const [redlinePreview, setRedlinePreview] = useState<RedlinePreviewData | null>(null);
   const [redlineActiveChangeId, setRedlineActiveChangeId] = useState<string | null>(null);
   const [isOpeningRedline, setIsOpeningRedline] = useState(false);
@@ -129,9 +98,8 @@ export default function App() {
   const [connectingDropped, setConnectingDropped] = useState(0);
   const shownDocId = useRef<string | null>(null);
 
-  const [workspaceDir, setWorkspaceDir] = useState('');
+  const { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, refreshWorkspaceList } = useWorkspaceFiles();
   const [defaultAuthor, setDefaultAuthor] = useState('r.pr. Jan Kowalski');
-  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileSummary[]>([]);
 
   const [model, setModel] = useState<DocumentModel | null>(null);
   const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(null);
@@ -139,21 +107,23 @@ export default function App() {
   const [logs, setLogs] = useState<SessionLogEntry[]>([]);
 
   const [isAcceptingAllAi, setIsAcceptingAllAi] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof window === 'undefined' ? true : window.innerWidth >= 1024,
-  );
-  const [inspectorWidth, setInspectorWidth] = useState<number>(() => readInspectorWidth());
-  const [isResizingInspector, setIsResizingInspector] = useState(false);
-  const inspectorDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const {
+    sidebarOpen,
+    setSidebarOpen,
+    sidebarOpenRef,
+    inspectorWidth,
+    isResizingInspector,
+    beginInspectorResize,
+    updateInspectorWidth,
+    outlineOpen,
+    setOutlineOpen,
+    formattingOpen,
+    setFormattingOpen,
+  } = useInspectorLayout();
   const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() => isDarkThemeActive());
-  const [outlineOpen, setOutlineOpen] = useState(false);
-  const [formattingOpen, setFormattingOpen] = useState(false);
   const [folioSync, setFolioSync] = useState<FolioSyncBannerState | null>(null);
-  const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [filterFocusNonce, setFilterFocusNonce] = useState(0);
   const autoCollapsedSidebarForCommentsRef = useRef(false);
-  const sidebarOpenRef = useRef(sidebarOpen);
-  sidebarOpenRef.current = sidebarOpen;
   const [inspectorTab, setInspectorTab] = useState<'changes' | 'audit'>('changes');
   const [highlightedAnchorId, setHighlightedAnchorId] = useState<string | null>(null);
   const [activeChangeId, setActiveChangeId] = useState<string | null>(null);
@@ -161,7 +131,11 @@ export default function App() {
   const [isSaving, setIsSaving] = useState(false);
   const [isAuditing, setIsAuditing] = useState(false);
 
-  const [showExportModal, setShowExportModal] = useState(false);
+  const {
+    showExportModal, showMcpModal, showDocPicker, showNewDocModal, showCommandPalette,
+    setShowExportModal, setShowMcpModal, setShowDocPicker, setShowNewDocModal, setShowCommandPalette,
+    openExportModal, openMcpModal, openCommandPalette,
+  } = useModalFlags();
   const hasOpenAssistantChanges = useMemo(
     () => Boolean(snapshot?.trackedChanges.some((c) => c.author === 'Asystent')),
     [snapshot?.trackedChanges],
@@ -207,25 +181,16 @@ export default function App() {
       window.removeEventListener('blur', syncFocus);
     };
   }, []);
-  const [showMcpModal, setShowMcpModal] = useState(false);
-  const [showDocPicker, setShowDocPicker] = useState(false);
-  const [showNewDocModal, setShowNewDocModal] = useState(false);
-  const [showCompareModal, setShowCompareModal] = useState(false);
-  const showCompareModalRef = useRef(false);
-  showCompareModalRef.current = showCompareModal;
-  const [compareLeft, setCompareLeft] = useState('');
-  const [compareRight, setCompareRight] = useState('');
-  const [compareLeftPolicy, setCompareLeftPolicy] = useState<OpenChangesChoice | null>(null);
-  const [compareRightPolicy, setCompareRightPolicy] = useState<OpenChangesChoice | null>(null);
-  const [compareOverwrite, setCompareOverwrite] = useState(false);
-  const [isComparing, setIsComparing] = useState(false);
-  const [compareResult, setCompareResult] = useState<CompareWorkspaceResult | null>(null);
-  const [compareError, setCompareError] = useState<string | null>(null);
-  const [diskCompare, setDiskCompare] = useState<(DiskCompareContext & { target: 'oryginał' | 'kopia robocza' }) | null>(null);
-  const compareSeq = useRef(0);
-
-  const [notice, setNotice] = useState<NoticeBanner | null>(null);
   const [externalChange, setExternalChange] = useState<ExternalChangeNotice | null>(null);
+  const captureWindowBytesRef = useRef<() => Promise<Uint8Array | undefined>>(async () => undefined);
+  const {
+    showCompareModal, setShowCompareModal,
+    compareLeft, setCompareLeft, compareRight, setCompareRight,
+    compareLeftPolicy, setCompareLeftPolicy, compareRightPolicy, setCompareRightPolicy,
+    compareOverwrite, setCompareOverwrite,
+    isComparing, compareResult, compareError, diskCompare, diskCompareRef,
+    resetCompareOutcome, dismissDiskCompare, handleOpenCompareModal, handleCompareWithDisk, handleRunCompare,
+  } = useCompareFlow({ model, externalChange, setWorkspaceFiles, setWorkspaceDir, refreshWorkspaceList, captureWindowBytesRef });
   const [isReloading, setIsReloading] = useState(false);
   const [isSavingCopy, setIsSavingCopy] = useState(false);
   const [busyAlias, setBusyAlias] = useState<string | null>(null);
@@ -270,13 +235,8 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [connectionState, ui]);
 
-  const notify = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
-    const id = Date.now();
-    setNotice({ id, kind, message });
-    window.setTimeout(() => {
-      setNotice((prev) => (prev?.id === id ? null : prev));
-    }, kind === 'error' ? 7000 : 3500);
-  }, []);
+  // Notices live in an external store: notify() never re-renders App (only <NoticeHost/> subscribes).
+  const notify = pushNotice;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -291,53 +251,6 @@ export default function App() {
     setIsDarkTheme(next === 'dark');
   }, []);
 
-  const updateInspectorWidth = useCallback((nextWidth: number) => {
-    const clamped = clampInspectorWidth(nextWidth);
-    setInspectorWidth(clamped);
-    saveInspectorWidth(clamped);
-  }, []);
-
-  useEffect(() => {
-    if (!isResizingInspector) return;
-    const prevUserSelect = document.body.style.userSelect;
-    const prevCursor = document.body.style.cursor;
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'col-resize';
-
-    const onPointerMove = (e: PointerEvent) => {
-      const drag = inspectorDragRef.current;
-      if (!drag) return;
-      const delta = drag.startX - e.clientX;
-      updateInspectorWidth(drag.startWidth + delta);
-    };
-
-    const finishDrag = () => {
-      inspectorDragRef.current = null;
-      setIsResizingInspector(false);
-    };
-
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', finishDrag);
-    window.addEventListener('pointercancel', finishDrag);
-    return () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', finishDrag);
-      window.removeEventListener('pointercancel', finishDrag);
-      document.body.style.userSelect = prevUserSelect;
-      document.body.style.cursor = prevCursor;
-    };
-  }, [isResizingInspector, updateInspectorWidth]);
-
-  const refreshWorkspaceList = useCallback(async () => {
-    try {
-      const ws = await hubClient.listWorkspaceFiles();
-      setWorkspaceFiles(ws.files);
-      setRedlineFiles(ws.redlineFiles ?? []);
-      setWorkspaceDir(ws.workspaceDir);
-    } catch {
-      // Ignore transient refresh error
-    }
-  }, []);
 
   // Bootstrap secure Hub session + WebSocket live sync
   useEffect(() => {
@@ -468,16 +381,7 @@ export default function App() {
           setShowNewDocModal(false);
           setShowCompareModal(false);
           setShowCommandPalette(false);
-          if (diskCompareRef.current) {
-            compareSeq.current += 1;
-            setDiskCompare(null);
-            setCompareLeftPolicy(null);
-            setCompareRightPolicy(null);
-            setCompareOverwrite(false);
-            setCompareResult(null);
-            setCompareError(null);
-            setIsComparing(false);
-          }
+          if (diskCompareRef.current) dismissDiskCompare();
           return;
         }
         // Stage 3 #1b: when no modal/popover/find-dialog is open and focus sits in .ProseMirror,
@@ -1116,9 +1020,6 @@ export default function App() {
     return hubClient.exportPdf(model.docId, lawyerAuthor, options);
   };
 
-  const diskCompareRef = useRef(diskCompare);
-  diskCompareRef.current = diskCompare;
-
   const captureWindowBytes = async (): Promise<Uint8Array | undefined> => {
     if (ui !== 'folio' || !folioRef.current) return undefined;
     try {
@@ -1148,160 +1049,21 @@ export default function App() {
     }
   };
 
-  const handleOpenCompareModal = async () => {
-    if (diskCompare) {
-      compareSeq.current += 1;
-      setDiskCompare(null);
-      resetCompareOutcome();
-      setIsComparing(false);
-    }
-    setShowCompareModal(true);
-    try {
-      const ws = await hubClient.listWorkspaceFiles();
-      setWorkspaceFiles(ws.files);
-      setWorkspaceDir(ws.workspaceDir);
-      if (!isComparing) {
-        const paths = new Set(ws.files.map((f) => f.relativePath));
-        const leftValid = compareLeft && paths.has(compareLeft);
-        const rightValid = compareRight && paths.has(compareRight);
-        if (!leftValid || !rightValid) {
-          setCompareLeft(ws.files[0]?.relativePath ?? '');
-          setCompareRight(ws.files[1]?.relativePath ?? '');
-          resetCompareOutcome();
-        }
-      }
-    } catch {
-      // Keep current workspace list if refresh transiently fails.
-    }
-  };
-
-  const resetCompareOutcome = () => {
-    setCompareLeftPolicy(null);
-    setCompareRightPolicy(null);
-    setCompareOverwrite(false);
-    setCompareResult(null);
-    setCompareError(null);
-  };
-
-  const executeDiskCompare = async (
-    docId: string,
-    target: 'oryginał' | 'kopia robocza',
-    options: {
-      openChanges?: { left?: OpenChangesChoice; right?: OpenChangesChoice };
-      overwrite?: boolean;
-    } = {},
-  ) => {
-    const seq = ++compareSeq.current;
-    setIsComparing(true);
-    setCompareError(null);
-    try {
-      const windowBytes = await captureWindowBytes();
-      const res = await hubClient.compareSessionWithDisk(docId, {
-        target,
-        ...(options.openChanges ? { openChanges: options.openChanges } : {}),
-        ...(options.overwrite ? { overwrite: true } : {}),
-        ...(windowBytes ? { windowBytes } : {}),
-      });
-      if (seq !== compareSeq.current) return;
-      setCompareResult(res);
-      if (res.ok) {
-        setCompareOverwrite(false);
-        void refreshWorkspaceList();
-        if (!showCompareModalRef.current) {
-          notify(`Porównanie z dyskiem zakończone: zapisano ${res.outputFileName}.`);
-        }
-      } else if (!showCompareModalRef.current) {
-        notify(res.reason, 'error');
-      }
-    } catch (err) {
-      if (seq !== compareSeq.current) return;
-      const msg = err instanceof Error ? err.message : 'Nie udało się porównać sesji z wersją na dysku.';
-      setCompareError(msg);
-      if (!showCompareModalRef.current) {
-        notify(msg, 'error');
-      }
-    } finally {
-      if (seq === compareSeq.current) setIsComparing(false);
-    }
-  };
-
-  const handleCompareWithDisk = async () => {
-    if (!model || !externalChange || isComparing) return;
-    const target = externalChange.role;
-    const expectedOutputName = `${model.fileName.replace(/\.docx$/i, '')}.redline.docx`;
-    setDiskCompare({
-      target,
-      sessionLabel: `${model.fileName} (sesja w TropWord, rev. ${model.docRevision})`,
-      diskLabel: `${externalChange.fileName} (wersja na dysku — ${target})`,
-      expectedOutputName,
-    });
-    resetCompareOutcome();
-    setShowCompareModal(true);
-    await executeDiskCompare(model.docId, target);
-  };
-
-  const handleRunCompare = async () => {
-    if (isComparing) return;
-    const openChanges =
-      compareLeftPolicy || compareRightPolicy
-        ? {
-            ...(compareLeftPolicy ? { left: compareLeftPolicy } : {}),
-            ...(compareRightPolicy ? { right: compareRightPolicy } : {}),
-          }
-        : undefined;
-    if (diskCompare && model) {
-      await executeDiskCompare(model.docId, diskCompare.target, {
-        openChanges,
-        overwrite: compareOverwrite,
-      });
-      return;
-    }
-    const seq = ++compareSeq.current;
-    setIsComparing(true);
-    setCompareError(null);
-    try {
-      const res = await hubClient.compareWorkspaceDocuments({
-        left: compareLeft,
-        right: compareRight,
-        ...(openChanges ? { openChanges } : {}),
-        ...(compareOverwrite ? { overwrite: true } : {}),
-      });
-      if (seq !== compareSeq.current) return;
-      setCompareResult(res);
-      if (res.ok) {
-        setCompareOverwrite(false);
-        void refreshWorkspaceList();
-        if (!showCompareModalRef.current) {
-          notify(`Porównanie zakończone: zapisano ${res.outputFileName}.`);
-        }
-      } else if (!showCompareModalRef.current) {
-        notify(res.reason, 'error');
-      }
-    } catch (err) {
-      if (seq !== compareSeq.current) return;
-      const msg = err instanceof Error ? err.message : 'Nie udało się porównać wersji dokumentów.';
-      setCompareError(msg);
-      if (!showCompareModalRef.current) {
-        notify(msg, 'error');
-      }
-    } finally {
-      if (seq === compareSeq.current) setIsComparing(false);
-    }
-  };
+  captureWindowBytesRef.current = captureWindowBytes;
 
   const handleInputGuard = useCallback(() => setInputGuarded(true), []);
-  const handleOpenExportModal = useCallback(() => setShowExportModal(true), []);
+  const handleOpenExportModal = openExportModal;
   const handleOpenDocPicker = useStableHandler(async () => {
     await refreshWorkspaceList();
     setShowDocPicker(true);
   });
   const handleToggleOutline = useCallback(() => setOutlineOpen((v) => !v), []);
   const handleToggleFormatting = useCallback(() => setFormattingOpen((v) => !v), []);
-  const handleOpenMcpModal = useCallback(() => setShowMcpModal(true), []);
+  const handleOpenMcpModal = openMcpModal;
   const handleOpenCompareModalClick = useStableHandler(() => {
     void handleOpenCompareModal();
   });
-  const handleOpenCommandPalette = useCallback(() => setShowCommandPalette(true), []);
+  const handleOpenCommandPalette = openCommandPalette;
   const handleToggleSidebar = useCallback(() => {
     autoCollapsedSidebarForCommentsRef.current = false;
     setSidebarOpen((v) => !v);
@@ -1324,14 +1086,11 @@ export default function App() {
 
   useEffect(() => {
     if (!externalChange) return;
-    setNotice((prev) => {
-      if (!prev) return null;
-      if (prev.kind === 'info') return null;
-      if (prev.kind === 'error' && /zmienił się na dysku poza TropWord|usunięty z dysku/i.test(prev.message)) {
-        return null;
-      }
-      return prev;
-    });
+    dismissNoticeIf(
+      (prev) =>
+        prev.kind === 'info' ||
+        (prev.kind === 'error' && /zmienił się na dysku poza TropWord|usunięty z dysku/i.test(prev.message)),
+    );
   }, [externalChange]);
 
   const handleOpenRedlinePreview = async (relativePath: string) => {
@@ -1356,14 +1115,9 @@ export default function App() {
       setRedlineActiveChangeId(preview.trackedChanges[0]?.changeId ?? null);
       setShowCompareModal(false);
       setShowDocPicker(false);
-      if (diskCompareRef.current) {
-        compareSeq.current += 1;
-        setDiskCompare(null);
-        resetCompareOutcome();
-        setIsComparing(false);
-      }
+      if (diskCompareRef.current) dismissDiskCompare();
       autoCollapsedSidebarForCommentsRef.current = false;
-      setNotice(null);
+      dismissNotice();
     } catch (err) {
       if (seq === redlineSeq.current) leavingEditor?.unfreeze(true);
       const msg = err instanceof Error ? err.message : 'Nie udało się otworzyć podglądu porównania.';
@@ -1741,31 +1495,7 @@ export default function App() {
       )}
 
       {/* High-contrast top banner ONLY for error notices (suppressed when duplicate of external-change-banner); info notices float inside canvas */}
-      {notice &&
-        notice.kind === 'error' &&
-        !(
-          !redlinePreview &&
-          externalChange &&
-          /zmienił się na dysku poza TropWord|usunięty z dysku/i.test(notice.message)
-        ) && (
-          <div
-            role="status"
-            className="shrink-0 px-4 lg:px-6 py-2 text-label flex items-start justify-between gap-3 border-b bg-danger-soft text-danger border-danger-strong"
-          >
-            <div className="flex items-start gap-2 min-w-0">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-danger" aria-hidden="true" />
-              <span className="leading-snug break-words">{notice.message}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              aria-label="Zamknij komunikat"
-              className="p-1 rounded-ui hover:bg-danger-strong/50 shrink-0 transition-colors"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        )}
+      <NoticeHost variant="banner" suppressExternalChangeDuplicate={!redlinePreview && Boolean(externalChange)} />
 
       {/* Main Split Workbench: A4 Document Canvas + Collapsible Right Inspector (isolated at z-10 so TopBar z-40 menus always paint above Folio's internal z-50 toolbar, while modals stay z-50 above TopBar) */}
       <div className="relative z-10 isolate flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -1820,24 +1550,7 @@ export default function App() {
           )}
 
           {/* Floating bottom-center info toast inside canvas column (0px layout shift, strictly above Canvas Micro-Pill) */}
-          {notice && notice.kind === 'info' && (
-            <div
-              role="status"
-              data-testid="info-toast"
-              className="absolute bottom-14 left-1/2 -translate-x-1/2 z-50 max-w-[min(480px,calc(100%-2rem))] bg-tooltip text-on-tooltip border border-white/10 rounded-full shadow-dialog px-3.5 py-2 text-label flex items-center gap-2.5"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-confirm-dot" aria-hidden="true" />
-              <span className="truncate">{notice.message}</span>
-              <button
-                type="button"
-                onClick={() => setNotice(null)}
-                aria-label="Zamknij komunikat"
-                className="p-0.5 rounded-full opacity-75 hover:opacity-100 shrink-0 transition-opacity"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          )}
+          <NoticeHost variant="toast" />
         </div>
 
         {sidebarOpen && (
@@ -1857,8 +1570,7 @@ export default function App() {
               onPointerDown={(e) => {
                 if (e.button !== 0) return;
                 e.preventDefault();
-                inspectorDragRef.current = { startX: e.clientX, startWidth: inspectorWidth };
-                setIsResizingInspector(true);
+                beginInspectorResize(e.clientX);
                 try {
                   e.currentTarget.setPointerCapture(e.pointerId);
                 } catch {
@@ -1987,12 +1699,7 @@ export default function App() {
           }}
           onClose={() => {
             setShowCompareModal(false);
-            if (diskCompare) {
-              compareSeq.current += 1;
-              setDiskCompare(null);
-              resetCompareOutcome();
-              setIsComparing(false);
-            }
+            if (diskCompare) dismissDiskCompare();
           }}
         />
       )}

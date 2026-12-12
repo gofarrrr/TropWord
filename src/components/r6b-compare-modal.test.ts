@@ -181,7 +181,7 @@ test('R6b-UI5 running state shows progress sentence and keeps Close button enabl
   assert.match(successHtml, /Pobierz umowa-v2\.redline\.docx/);
 });
 
-test('R6b-UI6 preserved_changes_lost keeps open-changes choices visible and App.tsx announces background completion', async () => {
+test('R6b-UI6 preserved_changes_lost keeps open-changes choices visible and useCompareFlow.ts announces background completion', async () => {
   const fs = await import('node:fs');
   const lostSentence =
     'Porównanie w trybie zachowania zmian utraciłoby 1 otwartą zmianę autora: Jan Kowalski. Wybierz przyjęcie albo odrzucenie otwartych zmian przed porównaniem.';
@@ -205,6 +205,6 @@ test('R6b-UI6 preserved_changes_lost keeps open-changes choices visible and App.
   assert.match(html, /Wersja B \(umowa-v2\.docx\) — otwarte zmiany:/);
   assert.match(html, /Porównaj ponownie/);
 
-  const appSrc = fs.readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  const appSrc = fs.readFileSync(new URL('../app/useCompareFlow.ts', import.meta.url), 'utf8');
   assert.match(appSrc, /Porównanie zakończone: zapisano \$\{res\.outputFileName\}\./);
 });
