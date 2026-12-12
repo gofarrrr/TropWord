@@ -450,7 +450,7 @@ test('R6b-07 reject/preserve policies, directory-named .docx refusal, deleted do
       assert.doesNotMatch(extractedSrc, /(?:from|import\s*\()\s*['"](?:\.\.\/|\.\/)+(?:src\/)?core\/compare-versions/, `server/${name}`);
     }
   }
-  for (const extracted of ['cli-args.ts', 'http-guards.ts', 'browser-sessions.ts', path.join('routes', 'compare.ts'), path.join('routes', 'route-context.ts')]) {
+  for (const extracted of ['cli-args.ts', 'http-guards.ts', 'browser-sessions.ts', 'live-sync.ts', path.join('routes', 'compare.ts'), path.join('routes', 'route-context.ts')]) {
     assert.ok(scannedServerFiles.includes(extracted), `server/${extracted} missing from the lazy-loading check`);
   }
   const serverSrc = await fs.readFile(path.resolve(process.cwd(), 'server.ts'), 'utf8');

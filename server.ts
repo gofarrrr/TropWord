@@ -4,20 +4,20 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
-import { WebSocketServer, WebSocket } from 'ws';
 import { removeHubDescriptor, writeHubDescriptor, hubStateDir } from './src/hub/discovery';
 import { openInBrowser } from './src/hub/open-browser';
 import { findPackageRoot, isServerBundleFile } from './src/hub/prebuilt.mjs';
 import { LexDocxHubService } from './src/hub/hub-service';
 import type { EngineKind } from './src/core/engine-session';
-import { EDITOR_FLUSH_TIMEOUT_MS, type EditorFlushAck } from './src/hub/editor-sync';
-import type { DocumentModel, DocumentSnapshot } from './src/core/types';
+import { EDITOR_FLUSH_TIMEOUT_MS } from './src/hub/editor-sync';
+import type { DocumentSnapshot } from './src/core/types';
 import { parseCliArgs } from './src/server/cli-args';
 import {
-  assertUiDirectoriesSafe, createHostOriginGuards, installApiGuards, installAuthLoopbackGuard, isDocumentModel, isIpv4Loopback,
+  assertUiDirectoriesSafe, createHostOriginGuards, installApiGuards, installAuthLoopbackGuard, isIpv4Loopback,
   slimModelForFolio, uiFromEnvironment, type UiKind,
 } from './src/server/http-guards';
-import { BROWSER_SESSION_TTL_MS, createBrowserSessions, hashSession } from './src/server/browser-sessions';
+import { BROWSER_SESSION_TTL_MS, createBrowserSessions } from './src/server/browser-sessions';
+import { attachLiveSync } from './src/server/live-sync';
 import type { ServerRouteContext } from './src/server/routes/route-context';
 import { registerAuthRoutes } from './src/server/routes/auth';
 import { registerWorkspaceRoutes } from './src/server/routes/workspace';
@@ -134,7 +134,7 @@ export async function createServer({
   const sessions = createBrowserSessions({
     stateDir, getPort: () => PORT, realWorkspaceDir: hub.realWorkspaceDir, persistBrowserSessions, browserSessionTtlMs, launchTokenTtlMs, sessionToken,
   });
-  const { cookieSession, liveSessions, issueLaunchToken, requireAuth } = sessions;
+  const { issueLaunchToken, requireAuth } = sessions;
   const launchUrl = () =>
     `http://${listenAddress === '::1' ? '[::1]' : listenAddress}:${PORT}/#token=${issueLaunchToken()}`;
 
@@ -231,161 +231,10 @@ export async function createServer({
     app.use(vite.middlewares);
   }
 
-  // WebSocket Server with Origin + session authentication (PRD §5)
-  const wss = new WebSocketServer({ noServer: true });
-  const connectedBrowsers = new Set<WebSocket>();
-  /** R3 / BEZ-09: the document each window watches; events of a document go only to its windows (audit A7). */
-  const subscriptions = new Map<WebSocket, { docId: string; flush: boolean; slimModel: boolean }>();
-
-  const send = (ws: WebSocket, data: unknown) => {
-    if (ws.readyState === WebSocket.OPEN) ws.send(typeof data === 'string' ? data : JSON.stringify(data));
-  };
-  const broadcast = (data: { docId?: string; type?: string; payload?: unknown }) => {
-    // PR5: a `doc:state` is serialized at most twice, full (sheet windows, default) and slim (Folio windows),
-    // each only when a window that needs it is subscribed.
-    const statePayload = data.type === 'doc:state' ? (data.payload as { model?: unknown } | undefined) : undefined;
-    const canSlim = isDocumentModel(statePayload?.model);
-    let full: string | undefined;
-    let slim: string | undefined;
-    for (const ws of connectedBrowsers) {
-      const sub = subscriptions.get(ws);
-      if (data.docId !== undefined && sub?.docId !== data.docId) continue;
-      if (canSlim && sub?.slimModel) {
-        slim ??= JSON.stringify({ ...data, payload: { ...statePayload, model: slimModelForFolio(statePayload!.model as DocumentModel) } });
-        send(ws, slim);
-      } else {
-        full ??= JSON.stringify(data);
-        send(ws, full);
-      }
-    }
-  };
-
-  hub.subscribe((event) => {
-    broadcast(event);
-  });
-
-  // R3: before an agent's operation the windows of that document save their pending edits and answer
-  // (editor:flush-ack). The hub waits at most editorFlushTimeoutMs, then goes on (decision 7).
-  const pendingFlushes = new Map<string, { docId: string; waiting: Set<WebSocket>; pending: Set<string>; caret: Map<WebSocket, string>; unknown: boolean; done: () => void }>();
-  hub.setEditorFlushGate((docId, docRevision) => {
-    const windows = [...connectedBrowsers].filter((ws) => {
-      const sub = subscriptions.get(ws);
-      return sub?.docId === docId && sub.flush && ws.readyState === WebSocket.OPEN;
-    });
-    if (windows.length === 0) return Promise.resolve(null);
-    const flushId = crypto.randomBytes(8).toString('hex');
-    const started = Date.now();
-    return new Promise<EditorFlushAck>((resolve) => {
-      const entry = {
-        docId, waiting: new Set(windows), pending: new Set<string>(), caret: new Map<WebSocket, string>(), unknown: false,
-        done: () => {
-          clearTimeout(timer);
-          pendingFlushes.delete(flushId);
-          resolve({ flushId, pendingParaIds: [...entry.pending], waitedMs: Date.now() - started, timedOut: entry.waiting.size > 0, ...(entry.unknown ? { unknown: true } : {}), ...(entry.caret.size ? { caretParaIds: [...new Set(entry.caret.values())] } : {}) });
-        },
-      };
-      const timer = setTimeout(() => entry.done(), editorFlushTimeoutMs);
-      pendingFlushes.set(flushId, entry);
-      for (const ws of windows) send(ws, { type: 'editor:flush', docId, payload: { flushId, docRevision } });
-    });
-  });
-  const acknowledgeFlush = (ws: WebSocket, flushId: unknown, docId: unknown, pendingParaIds: unknown, pendingUnknown: unknown, caretParaId: unknown) => {
-    const entry = typeof flushId === 'string' ? pendingFlushes.get(flushId) : undefined;
-    if (!entry || entry.docId !== docId || !entry.waiting.has(ws)) return;
-    entry.waiting.delete(ws);
-    if (pendingUnknown === true) entry.unknown = true;
-    if (Array.isArray(pendingParaIds)) {
-      for (const id of pendingParaIds) if (typeof id === 'string' && /^[0-9A-Fa-f]{1,8}$/.test(id)) entry.pending.add(id.toUpperCase());
-    }
-    // R3n D3b: the paragraph with the lawyer's caret (only while the lawyer is active in the window). R3o S3: kept per
-    // window, so a window that closes before the flush ends takes its caret with it (dropWindow).
-    if (typeof caretParaId === 'string' && /^[0-9A-Fa-f]{1,8}$/.test(caretParaId)) entry.caret.set(ws, caretParaId.toUpperCase());
-    if (entry.waiting.size === 0) entry.done();
-  };
-  const dropWindow = (ws: WebSocket) => {
-    subscriptions.delete(ws);
-    for (const [, entry] of pendingFlushes) {
-      entry.caret.delete(ws);
-      if (entry.waiting.delete(ws) && entry.waiting.size === 0) entry.done();
-    }
-  };
-
-  server.on('upgrade', (req, socket, head) => {
-    const pathname = req.url?.split('?', 1)[0];
-    if (!isAllowedHost(req.headers.host) || !isAllowedOrigin(req.headers.origin)) {
-      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    if (pathname !== '/ws') {
-      if (!vite || pathname !== viteWsPath) socket.destroy();
-      return;
-    }
-
-    const authed = cookieSession(req.headers) !== undefined;
-
-    if (!authed) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req);
-    });
-  });
-
-  // R3o S5: a window's WebSocket lives only as long as the browser session it was opened with; at the session's expiry
-  // the hub closes it (the window then asks bootstrap, which refuses, and shows the lost session).
-  const SESSION_CLOSE_CODE = 4401;
-  const watchSessionExpiry = (ws: WebSocket, req: http.IncomingMessage) => {
-    const id = cookieSession(req.headers);
-    if (!id) return;
-    const hash = hashSession(id);
-    let timer: NodeJS.Timeout | undefined;
-    const arm = () => {
-      const expires = liveSessions().get(hash);
-      if (expires === undefined) {
-        ws.close(SESSION_CLOSE_CODE, 'session expired');
-        return;
-      }
-      timer = setTimeout(arm, Math.min(Math.max(expires - Date.now(), 0) + 5, 2 ** 31 - 1));
-      timer.unref();
-    };
-    arm();
-    ws.on('close', () => clearTimeout(timer));
-  };
-
-  wss.on('connection', (ws, req: http.IncomingMessage) => {
-    connectedBrowsers.add(ws);
-    watchSessionExpiry(ws, req);
-    broadcast({ type: 'clients:count', payload: { count: connectedBrowsers.size } } as { docId?: string });
-
-    ws.on('message', (raw) => {
-      let message: { type?: unknown; docId?: unknown; flush?: unknown; slimModel?: unknown; flushId?: unknown; pendingParaIds?: unknown; pendingUnknown?: unknown; caretParaId?: unknown };
-      try {
-        message = JSON.parse(String(raw));
-      } catch {
-        return;
-      }
-      if (message.type === 'subscribe') {
-        if (typeof message.docId === 'string' && message.docId) {
-          subscriptions.set(ws, { docId: message.docId, flush: message.flush === true, slimModel: message.slimModel === true });
-          // R3d: the window (and the tests) can wait for this instead of a wall-clock delay.
-          send(ws, { type: 'subscribed', docId: message.docId, payload: { flush: message.flush === true, ...(message.slimModel === true ? { slimModel: true } : {}) } });
-        } else {
-          dropWindow(ws);
-        }
-      } else if (message.type === 'editor:flush-ack') {
-        acknowledgeFlush(ws, message.flushId, message.docId, message.pendingParaIds, message.pendingUnknown, message.caretParaId);
-      }
-    });
-
-    ws.on('close', () => {
-      connectedBrowsers.delete(ws);
-      dropWindow(ws);
-      broadcast({ type: 'clients:count', payload: { count: connectedBrowsers.size } } as { docId?: string });
-    });
+  // WebSocket live sync: /ws upgrade auth, subscriptions, broadcast, R3 flush gate, R3o S5 session expiry.
+  const liveSync = attachLiveSync({
+    server, hub, sessions, isAllowedHost, isAllowedOrigin, editorFlushTimeoutMs,
+    viteWsPath: vite ? viteWsPath : undefined,
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -404,12 +253,12 @@ export async function createServer({
     issueLaunchToken,
     launchUrl,
     close: async () => {
-      hub.setEditorFlushGate(null);
+      liveSync.detachFlushGate();
       await hub.close();
-      for (const ws of connectedBrowsers) ws.terminate();
+      liveSync.terminateClients();
       await vite?.close();
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-      wss.close();
+      liveSync.close();
     },
   };
 }
