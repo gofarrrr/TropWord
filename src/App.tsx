@@ -65,6 +65,7 @@ import type { CommandPaletteItem } from './components/CommandPaletteModal';
 const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
 import { isEditableTarget } from './components/review-flow';
 import { useReviewFlow } from './components/useReviewFlow';
+import { useStableHandler } from './components/useStableHandler';
 import { isDarkThemeActive, toggleThemePreference } from './theme';
 
 const INSPECTOR_WIDTH_KEY = 'tropword:inspector-width';
@@ -558,7 +559,7 @@ export default function App() {
     apply(out);
   };
 
-  const handleJumpToAnchor = (anchorId: string, changeId?: string, options?: { silent?: boolean }) => {
+  const handleJumpToAnchor = useStableHandler((anchorId: string, changeId?: string, options?: { silent?: boolean }) => {
     if (ui === 'folio' && model) {
       const targetChange = changeId ? snapshot?.trackedChanges.find((c) => c.changeId === changeId) : undefined;
       const targetRevisionIds = targetChange?.revisionIds;
@@ -601,9 +602,9 @@ export default function App() {
     if (changeId) {
       setActiveChangeId(changeId);
     }
-  };
+  });
 
-  const handleChangeMode = async (nextMode: WorkMode) => {
+  const handleChangeMode = useStableHandler(async (nextMode: WorkMode) => {
     if (!model || model.mode === nextMode) return;
     try {
       if (!(await flushWindow())) {
@@ -622,7 +623,7 @@ export default function App() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Błąd zmiany trybu.', 'error');
     }
-  };
+  });
 
   /** R3h item 2: an action that reads the hub's copy first saves the window's edits and waits for the hub. */
   const flushWindow = async () => ui !== 'folio' || !folioRef.current || folioRef.current.leave();
@@ -673,7 +674,7 @@ export default function App() {
     };
   }, [loading, ui, inputGuarded]);
 
-  const handleSaveWorkingCopy = async () => {
+  const handleSaveWorkingCopy = useStableHandler(async () => {
     if (!model) return;
     setIsSaving(true);
     try {
@@ -696,12 +697,12 @@ export default function App() {
     } finally {
       setIsSaving(false);
     }
-  };
+  });
   saveWorkingCopyRef.current = () => {
     void handleSaveWorkingCopy();
   };
 
-  const handleManualEdit = async (anchorId: string, newText: string) => {
+  const handleManualEdit = useStableHandler(async (anchorId: string, newText: string) => {
     if (!model) return false;
     const out = await hubClient.applyManualEdit(model.docId, anchorId, newText);
     setModel(out.model);
@@ -713,7 +714,7 @@ export default function App() {
     }
     notify(`Zapisano edycję ręczną w ${anchorId} i zaktualizowano kopię roboczą.`);
     return true;
-  };
+  });
 
   const handleInsertClause = async (
     afterAnchorId: string,
@@ -777,17 +778,17 @@ export default function App() {
     }
   };
 
-  const handleResolveComment = async (commentId: string, resolved: boolean) => {
+  const handleResolveComment = useStableHandler(async (commentId: string, resolved: boolean) => {
     if (!model) return;
     const out = await hubClient.resolveComment(model.docId, commentId, resolved);
     setModel(out.model);
     setSnapshot(out.snapshot);
     setAudit(out.audit);
-  };
+  });
 
   // R4g D9: the whole thread of the assistant goes after the lawyer confirms the numbers the hub counted in the file.
   // R4h: the window saves first (the hub reads and reopens its own copy), and the numbers come from the hub, not from the panel.
-  const handleDeleteAssistantThread = async (comment: CommentThread) => {
+  const handleDeleteAssistantThread = useStableHandler(async (comment: CommentThread) => {
     if (!model) return;
     if (!(await flushWindow())) {
       notify(FLUSH_REFUSED_MESSAGE('Nie usunięto wątku'), 'error');
@@ -812,10 +813,10 @@ export default function App() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Nie udało się usunąć wątku komentarzy.', 'error');
     }
-  };
+  });
 
   // R4g B5: a comment of the lawyer marked internal stays out of the exports for the other side.
-  const handleSetCommentInternal = async (commentId: string, internal: boolean) => {
+  const handleSetCommentInternal = useStableHandler(async (commentId: string, internal: boolean) => {
     if (!model) return;
     if (!(await flushWindow())) {
       notify(FLUSH_REFUSED_MESSAGE('Nie oznaczono komentarza'), 'error');
@@ -830,10 +831,10 @@ export default function App() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Nie udało się oznaczyć komentarza.', 'error');
     }
-  };
+  });
 
   // R-WC5 (G4): lawyer explicitly confirms (or revokes) an author alias as their own for this document.
-  const handleSetAuthorAlias = async (alias: string, treatAsOwn: boolean) => {
+  const handleSetAuthorAlias = useStableHandler(async (alias: string, treatAsOwn: boolean) => {
     if (!model) return;
     setBusyAlias(alias);
     try {
@@ -857,9 +858,9 @@ export default function App() {
     } finally {
       setBusyAlias(null);
     }
-  };
+  });
 
-  const handleAcceptChange = async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
+  const handleAcceptChange = useStableHandler(async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
     if (!model) return;
     const beforeVisible = reviewFlow.beginChangeDecision(changeId);
     try {
@@ -878,9 +879,9 @@ export default function App() {
       reviewFlow.cancelPendingDecision();
       throw err;
     }
-  };
+  });
 
-  const handleRejectChange = async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
+  const handleRejectChange = useStableHandler(async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
     if (!model) return;
     const beforeVisible = reviewFlow.beginChangeDecision(changeId);
     try {
@@ -899,7 +900,7 @@ export default function App() {
       reviewFlow.cancelPendingDecision();
       throw err;
     }
-  };
+  });
 
   const reviewFlow = useReviewFlow({
     docId: model?.docId ?? null,
@@ -917,7 +918,7 @@ export default function App() {
   });
 
   // Stage 3 #1a: numeric revision IDs of the currently selected body tracked change card (for canvas outline).
-  const activeRevisionIds = useMemo(() => {
+  const activeRevisionIdsRaw = useMemo(() => {
     if (!activeChangeId || !snapshot) return undefined;
     const active = snapshot.trackedChanges.find((c) => c.changeId === activeChangeId);
     if (!active) return undefined;
@@ -928,6 +929,14 @@ export default function App() {
     }
     return undefined;
   }, [activeChangeId, snapshot]);
+  const activeRevisionIdsRef = useRef<number[] | undefined>(undefined);
+  const activeRevisionIds = useMemo(() => {
+    const prev = activeRevisionIdsRef.current;
+    const next = activeRevisionIdsRaw;
+    if (prev && next && prev.length === next.length && prev.every((v, i) => v === next[i])) return prev;
+    activeRevisionIdsRef.current = next;
+    return next;
+  }, [activeRevisionIdsRaw]);
 
   // Stage 3 #1b: clicking a tracked change inside the A4 page selects its matching card in InspectorPanel.
   const reviewScope = reviewFlow.inspectorProps.reviewScope;
@@ -992,7 +1001,7 @@ export default function App() {
     );
   };
 
-  const handleAcceptAllAi = async (changeIds: string[]) => {
+  const handleAcceptAllAi = useStableHandler(async (changeIds: string[]) => {
     if (isAcceptingAllAi) return;
     setIsAcceptingAllAi(true);
     try {
@@ -1004,9 +1013,9 @@ export default function App() {
     } finally {
       setIsAcceptingAllAi(false);
     }
-  };
+  });
 
-  const handleRunAudit = async (options?: { includeOrphanSpaces?: boolean }) => {
+  const handleRunAudit = useStableHandler(async (options?: { includeOrphanSpaces?: boolean }) => {
     if (!model) return;
     setIsAuditing(true);
     try {
@@ -1022,7 +1031,7 @@ export default function App() {
     } finally {
       setIsAuditing(false);
     }
-  };
+  });
 
   const handleApplyTypography = async (
     scope: 'new_changes_only' | 'full_clean_no_track_changes'
@@ -1269,6 +1278,23 @@ export default function App() {
     }
   };
 
+  const handleInputGuard = useCallback(() => setInputGuarded(true), []);
+  const handleOpenExportModal = useCallback(() => setShowExportModal(true), []);
+  const handleOpenDocPicker = useStableHandler(async () => {
+    await refreshWorkspaceList();
+    setShowDocPicker(true);
+  });
+  const handleToggleOutline = useCallback(() => setOutlineOpen((v) => !v), []);
+  const handleToggleFormatting = useCallback(() => setFormattingOpen((v) => !v), []);
+  const handleOpenMcpModal = useCallback(() => setShowMcpModal(true), []);
+  const handleOpenCompareModalClick = useStableHandler(() => {
+    void handleOpenCompareModal();
+  });
+  const handleOpenCommandPalette = useCallback(() => setShowCommandPalette(true), []);
+  const handleToggleSidebar = useCallback(() => {
+    autoCollapsedSidebarForCommentsRef.current = false;
+    setSidebarOpen((v) => !v);
+  }, []);
   /**
    * R6: opens a `.redline.docx` file in read-only preview without creating `.asystent.*` or a session.
    * When leaving the live Folio editor, flushes pending edits first via `leave()` so no typing is lost.
@@ -1547,26 +1573,18 @@ export default function App() {
             : collapseCompanionParagraphMarks(snapshot.trackedChanges).length
         }
         isDarkTheme={isDarkTheme}
-        onOpenDocPicker={async () => {
-          await refreshWorkspaceList();
-          setShowDocPicker(true);
-        }}
+        onOpenDocPicker={handleOpenDocPicker}
         onChangeMode={handleChangeMode}
-        onToggleOutline={ui === 'folio' ? () => setOutlineOpen((v) => !v) : undefined}
-        onToggleFormatting={ui === 'folio' ? () => setFormattingOpen((v) => !v) : undefined}
-        onOpenMcpModal={() => setShowMcpModal(true)}
-        onOpenCompareModal={() => {
-          void handleOpenCompareModal();
-        }}
+        onToggleOutline={ui === 'folio' ? handleToggleOutline : undefined}
+        onToggleFormatting={ui === 'folio' ? handleToggleFormatting : undefined}
+        onOpenMcpModal={handleOpenMcpModal}
+        onOpenCompareModal={handleOpenCompareModalClick}
         onSaveWorkingCopy={handleSaveWorkingCopy}
-        onOpenExportModal={() => setShowExportModal(true)}
-        onOpenCommandPalette={() => setShowCommandPalette(true)}
+        onOpenExportModal={handleOpenExportModal}
+        onOpenCommandPalette={handleOpenCommandPalette}
         onOpenShortcutsHelp={reviewFlow.openShortcutsHelp}
         onToggleTheme={handleToggleTheme}
-        onToggleSidebar={() => {
-          autoCollapsedSidebarForCommentsRef.current = false;
-          setSidebarOpen((v) => !v);
-        }}
+        onToggleSidebar={handleToggleSidebar}
       />
 
       {redlinePreview && (
@@ -1765,7 +1783,7 @@ export default function App() {
                 activeRevisionIds={activeRevisionIds}
                 onSelectRevisionFromPage={handleSelectRevisionFromPage}
                 onNotice={notify}
-                onInputGuard={() => setInputGuarded(true)}
+                onInputGuard={handleInputGuard}
                 onCommentsSidebarSurfaceChange={handleCommentsSidebarSurfaceChange}
                 onSyncStatusChange={setFolioSync}
               />
@@ -1887,7 +1905,7 @@ export default function App() {
                 filterFocusNonce={filterFocusNonce}
                 width={inspectorWidth}
                 exportInfo={handoffExportInfo}
-                onOpenExportModal={() => setShowExportModal(true)}
+                onOpenExportModal={handleOpenExportModal}
                 editorHasFocus={editorHasFocus}
                 {...reviewFlow.inspectorProps}
               />
