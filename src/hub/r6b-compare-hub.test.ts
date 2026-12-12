@@ -428,6 +428,17 @@ test('R6b-07 reject/preserve policies, directory-named .docx refusal, deleted do
     assert.doesNotMatch(hubSrc, /from ['"]docxodus/, name);
     assert.doesNotMatch(hubSrc, /from ['"]\.\.\/core\/compare-versions/, name);
   }
+  // PR10: the hub's collaborators in src/hub/service/ are loaded with the hub, so the same rule applies to every one of them.
+  const serviceDir = path.join(hubDir, 'service');
+  const serviceFiles = (await fs.readdir(serviceDir)).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
+  for (const collaborator of ['hub-host.ts', 'external-watch.ts', 'compare-service.ts']) {
+    assert.ok(serviceFiles.includes(collaborator), `service/${collaborator} missing from the lazy-loading check`);
+  }
+  for (const name of serviceFiles) {
+    const serviceSrc = await fs.readFile(path.join(serviceDir, name), 'utf8');
+    assert.doesNotMatch(serviceSrc, /(?:from|import\s*)\s*['"]docxodus/, `service/${name}`);
+    assert.doesNotMatch(serviceSrc, /(?:from|import\s*)\s*['"](?:\.\.\/)+core\/compare-versions/, `service/${name}`);
+  }
   const serverSrc = await fs.readFile(path.resolve(process.cwd(), 'server.ts'), 'utf8');
   assert.doesNotMatch(serverSrc, /from ['"]docxodus/);
   assert.doesNotMatch(serverSrc, /from ['"]\.\/src\/core\/compare-versions/);

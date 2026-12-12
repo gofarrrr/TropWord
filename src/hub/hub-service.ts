@@ -96,8 +96,6 @@ import {
 } from './pdf-runner';
 import { withParaIds } from '../core/para-ids';
 import { withHeadingStyles } from '../core/heading-styles';
-import { parseDocxBuffer } from '../core/ooxml-engine';
-import { editorAdapter } from '../core/editor-adapter';
 import { ambiguousSplitMessage, analyzeIdentity, changeIdentities, firstUntrackedDifference, type SplitChange } from './editor-save-identity';
 import {
   EDITOR_SAVE_PREFIX,
@@ -111,7 +109,6 @@ import {
   editingFragmentMessage,
   externalChange,
   externalChangeMessage,
-  inspectExternalChange,
   type ExternalChangeOperation,
   removedPackageParts,
   removedPartsMessage,
@@ -152,6 +149,9 @@ import {
   threadFingerprintsMissingMessage,
   validateExportOptions,
 } from './export-messages';
+import type { HubHost } from './service/hub-host';
+import { ExternalWatch } from './service/external-watch';
+import { CompareService } from './service/compare-service';
 
 export {
   DocumentNotFoundError,
@@ -297,10 +297,6 @@ export class LexDocxHubService {
   /** R6c-B: tracks the clean-export decision signature (docRevision + accepted changeIds) already logged per docId so .final.pdf does not duplicate decisions already logged by .final.docx. */
   private loggedCleanDecisionKey = new Map<string, string>();
   private exportSequence = 0;
-  /** R6b: generated redline files registered for download by compareId. */
-  private redlineDownloads = new Map<string, { outputPath: string; fileName: string; sha256: string }>();
-  private latestCompareByPath = new Map<string, string>();
-  private compareSequence = 0;
   private closed = false;
   private identities = new Map<string, CommentIdentity[]>();
   private foundIdentities = new Map<string, Set<string>>();
@@ -315,14 +311,10 @@ export class LexDocxHubService {
   private docQueues = new Map<string, Promise<unknown>>();
   private activeDocId: string | null = null;
   private listeners = new Set<(event: HubEvent) => void>();
-  /** R3 / A4: size, mtime and sha256 of the original and the working copy at the hub's last read or write. */
-  private fileStamps = new Map<string, { original: FileStamp | null; working: FileStamp | null }>();
-  /** R-WC3 (G2): passive directory watchers (ref-counted by open docIds), debounce timers and dedup keys. */
-  private readonly watchDebounceMs: number;
-  private readonly enableDiskWatch: boolean;
-  private dirWatchers = new Map<string, { watcher: fs.FSWatcher; docIds: Set<string> }>();
-  private watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private lastEmittedExternalKey = new Map<string, string>();
+  /** PR10: R3 / A4 / R-WC1 / R-WC3 disk stamps, passive directory watchers and `doc:external_change` events. */
+  private readonly externalWatch: ExternalWatch;
+  /** PR10: R6 / R6b workspace compare, redline downloads and redline preview. */
+  private readonly compare: CompareService;
   /** R-WC4: size, mtime and sha256 of each .klient.docx / .final.docx written by this hub session, keyed by outputPath. */
   private exportStamps = new Map<string, FileStamp>();
   /** R3: asks the editing windows of a document to save before an agent's operation (set by the server). */
@@ -337,11 +329,9 @@ export class LexDocxHubService {
     options: { watchDebounceMs?: number; enableDiskWatch?: boolean } = {},
   ) {
     this.engine = engine;
-    this.watchDebounceMs =
-      typeof options.watchDebounceMs === 'number' && Number.isFinite(options.watchDebounceMs) && options.watchDebounceMs >= 0
-        ? options.watchDebounceMs
-        : 300;
-    this.enableDiskWatch = options.enableDiskWatch !== false;
+    const host = this.createHost();
+    this.externalWatch = new ExternalWatch(host, options);
+    this.compare = new CompareService(host);
     this.workspaceDir = path.resolve(workspaceDir);
     fs.mkdirSync(this.workspaceDir, { recursive: true });
     this.realWorkspaceDir = fs.realpathSync(this.workspaceDir);
@@ -354,17 +344,31 @@ export class LexDocxHubService {
   /** R6b-B / R6c / R-WC3: marks the hub closed so no in-flight compare/PDF/watch runs after shutdown, closes watchers and terminates workers. */
   async close(): Promise<void> {
     this.closed = true;
-    for (const timer of this.watchTimers.values()) clearTimeout(timer);
-    this.watchTimers.clear();
-    for (const entry of this.dirWatchers.values()) {
-      try {
-        entry.watcher.close();
-      } catch {
-        // Ignore watcher close error on shutdown
-      }
-    }
-    this.dirWatchers.clear();
+    this.externalWatch.dispose();
     await Promise.all([terminateCompareWorker(), terminatePdfWorker()]);
+  }
+
+  /**
+   * PR10: the view of this hub that its collaborators get. Every member reads the hub or calls its method at call
+   * time (never a bound copy), so a method replaced on the instance at runtime is the one that runs.
+   */
+  private createHost(): HubHost {
+    const hub = this;
+    return {
+      get workspaceDir() { return hub.workspaceDir; },
+      get realWorkspaceDir() { return hub.realWorkspaceDir; },
+      get defaultAuthor() { return hub.defaultAuthor; },
+      get authorConfigured() { return hub.authorConfigured; },
+      isClosed: () => hub.closed,
+      getSession: (docId) => hub.sessions.get(docId),
+      emit: (event) => hub.emit(event),
+      enqueueForDoc: (docId, task) => hub.enqueueForDoc(docId, task),
+      appendLog: (docId, entry) => hub.appendLog(docId, entry),
+      resolveSandboxPath: (inputPath, allowMissingFile) => hub.resolveSandboxPath(inputPath, allowMissingFile),
+      resolveDerivedOutputPath: (realOriginalPath, suffix) => hub.resolveDerivedOutputPath(realOriginalPath, suffix),
+      checkDerivedOutputTarget: (outputPath) => hub.checkDerivedOutputTarget(outputPath),
+      sha256File: (filePath) => hub.sha256File(filePath),
+    };
   }
 
   /**
@@ -618,65 +622,11 @@ export class LexDocxHubService {
    * Never includes symlinks and never mixes redlines into `listWorkspaceFiles()`.
    */
   listRedlineFiles(): RedlineFileSummary[] {
-    const entries = fs.readdirSync(this.realWorkspaceDir, { withFileTypes: true });
-    const files: RedlineFileSummary[] = [];
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      const name = entry.name;
-      if (!name.toLowerCase().endsWith('.redline.docx')) continue;
-      const full = path.join(this.realWorkspaceDir, name);
-      let stat: fs.Stats;
-      try {
-        stat = fs.lstatSync(full);
-      } catch {
-        continue;
-      }
-      if (stat.isSymbolicLink() || !stat.isFile()) continue;
-      files.push({
-        fileName: name,
-        relativePath: name,
-        sizeBytes: stat.size,
-        modifiedAt: stat.mtime.toISOString(),
-      });
-    }
-    return files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.fileName.localeCompare(b.fileName, 'pl'));
+    return this.compare.listRedlineFiles();
   }
 
   private resolveRedlinePreviewPath(relativePath: string): { fullPath: string; fileName: string; stat: fs.Stats } {
-    if (!relativePath || typeof relativePath !== 'string' || relativePath.includes('\0')) {
-      throw new Error('Wskaż prawidłową nazwę pliku porównania (.redline.docx).');
-    }
-    if (path.isAbsolute(relativePath)) {
-      throw new Error('Odmowa dostępu: ścieżka wykracza poza dozwolony katalog roboczy (sandbox).');
-    }
-    const candidate = path.resolve(this.realWorkspaceDir, relativePath);
-    if (!candidate.startsWith(this.realWorkspaceDir + path.sep)) {
-      throw new Error('Odmowa dostępu: ścieżka wykracza poza dozwolony katalog roboczy (sandbox).');
-    }
-    const fileName = path.basename(candidate);
-    if (!fileName.toLowerCase().endsWith('.redline.docx')) {
-      throw new Error('Podgląd porównania obsługuje wyłącznie pliki zakończone na „.redline.docx”.');
-    }
-    let lstat: fs.Stats;
-    try {
-      lstat = fs.lstatSync(candidate);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-        throw new RedlinePreviewNotFoundError(`Nie znaleziono pliku porównania w katalogu roboczym: ${fileName}`);
-      }
-      throw err;
-    }
-    if (lstat.isSymbolicLink()) {
-      throw new Error('Podgląd porównania odrzuca dowiązania symboliczne.');
-    }
-    if (!lstat.isFile()) {
-      throw new Error('Wskazana ścieżka nie jest zwykłym plikiem.');
-    }
-    const real = fs.realpathSync(candidate);
-    if (!real.startsWith(this.realWorkspaceDir + path.sep) || path.dirname(real) !== this.realWorkspaceDir) {
-      throw new Error('Odmowa dostępu: ścieżka wykracza poza dozwolony katalog roboczy (sandbox).');
-    }
-    return { fullPath: real, fileName, stat: lstat };
+    return this.compare.resolveRedlinePreviewPath(relativePath);
   }
 
   /**
@@ -684,37 +634,7 @@ export class LexDocxHubService {
    * Never creates `.asystent.docx` / `.asystent.session.json`, never registers a session, never writes to disk.
    */
   async getRedlinePreview(relativePath: string): Promise<RedlinePreviewData> {
-    if (this.closed) throw new Error('Hub TropWord jest zamknięty; podgląd porównania jest niedostępny.');
-    const { fullPath, fileName, stat } = this.resolveRedlinePreviewPath(relativePath);
-    const rawBytes = fs.readFileSync(fullPath);
-    try {
-      await assertWellFormedDocxXml(rawBytes);
-    } catch (error) {
-      throw unreadableFile(fullPath, error);
-    }
-    const bytesWithIds = await withParaIds(new Uint8Array(rawBytes));
-    const model = await parseDocxBuffer(Buffer.from(bytesWithIds), {
-      docId: `redline_preview:${fileName}`,
-      fileName,
-      originalPath: fullPath,
-      workingPath: fullPath,
-      sessionPath: '',
-      mode: 'review',
-    });
-    const snapshot = await editorAdapter.getStructuredSnapshot(model, this.defaultAuthor);
-    const paraIds = await paraIdsByAnchor(bytesWithIds);
-    const versionStamp = `${Math.trunc(stat.mtimeMs)}-${stat.size}`;
-    return {
-      fileName,
-      relativePath: fileName,
-      sizeBytes: stat.size,
-      modifiedAt: stat.mtime.toISOString(),
-      downloadUrl: `/api/workspace/download/${encodeURIComponent(fileName)}`,
-      bytesUrl: `/api/redlines/bytes?file=${encodeURIComponent(fileName)}&v=${encodeURIComponent(versionStamp)}`,
-      trackedChanges: snapshot.trackedChanges,
-      comments: snapshot.comments,
-      paraIds,
-    };
+    return this.compare.getRedlinePreview(relativePath);
   }
 
   /**
@@ -722,16 +642,7 @@ export class LexDocxHubService {
    * Never writes to disk.
    */
   async getRedlinePreviewBytes(relativePath: string): Promise<{ fileName: string; bytes: Uint8Array }> {
-    if (this.closed) throw new Error('Hub TropWord jest zamknięty; podgląd porównania jest niedostępny.');
-    const { fullPath, fileName } = this.resolveRedlinePreviewPath(relativePath);
-    const rawBytes = fs.readFileSync(fullPath);
-    try {
-      await assertWellFormedDocxXml(rawBytes);
-    } catch (error) {
-      throw unreadableFile(fullPath, error);
-    }
-    const bytes = await withParaIds(new Uint8Array(rawBytes));
-    return { fileName, bytes };
+    return this.compare.getRedlinePreviewBytes(relativePath);
   }
 
   async saveUploadedDocx(
@@ -1482,7 +1393,7 @@ export class LexDocxHubService {
     fs.renameSync(tmpPath, safeWorking);
     this.recordWorkingStamp(docId, model.originalPath, safeWorking);
     const workingSha256 =
-      this.fileStamps.get(docId)?.working?.sha256 ??
+      this.externalWatch.stampsOf(docId)?.working?.sha256 ??
       crypto.createHash('sha256').update(bytes).digest('hex');
     this.workingSidecarSha256.set(docId, workingSha256);
 
@@ -1511,7 +1422,7 @@ export class LexDocxHubService {
       if (!current) throw new Error(`Nie znaleziono dokumentu ${docId}`);
 
       // R-WC1 / G1: never unlink a working copy changed outside LexDocx, and refuse resetting when X.docx changed externally.
-      const recorded = this.fileStamps.get(docId);
+      const recorded = this.externalWatch.stampsOf(docId);
       if (recorded) {
         const working = externalChange(current.workingPath, recorded.working);
         if (working) {
@@ -1595,7 +1506,7 @@ export class LexDocxHubService {
       }
 
       this.assertCaseFileSafe(workingPath);
-      const recorded = this.fileStamps.get(docId);
+      const recorded = this.externalWatch.stampsOf(docId);
       const origChange = recorded ? externalChange(realOriginal, recorded.original) : null;
       const workChange = recorded ? externalChange(workingPath, recorded.working) : null;
 
@@ -3118,227 +3029,7 @@ export class LexDocxHubService {
    * the hub's event loop) and saves `<stem of right>.redline.docx` next to the originals.
    */
   async compareWorkspaceDocuments(input: CompareWorkspaceOptions): Promise<CompareWorkspaceResult> {
-    if (this.closed) {
-      return {
-        ok: false,
-        code: 'compare_engine_failed',
-        reason: COMPARE_WORKER_SHUTDOWN_MESSAGE,
-      };
-    }
-    if (!this.authorConfigured) {
-      return {
-        ok: false,
-        code: 'invalid_author',
-        reason: 'Brak skonfigurowanego nazwiska prawnika w Hubie. Uruchom Hub z nazwiskiem prawnika (--author).',
-      };
-    }
-
-    const leftRaw = typeof input?.left === 'string' ? input.left.trim() : '';
-    const rightRaw = typeof input?.right === 'string' ? input.right.trim() : '';
-    if (!leftRaw || !rightRaw) {
-      return {
-        ok: false,
-        code: 'invalid_selection',
-        reason: 'Wybierz dwa dokumenty .docx do porównania (Wersję A i Wersję B).',
-      };
-    }
-
-    const validPolicies = new Set<OpenChangesPolicy>(['refuse', 'accept', 'reject', 'preserve']);
-    let openChanges: OpenChangesPolicy | OpenChangesPerSide | undefined;
-    if (input.openChanges !== undefined) {
-      if (typeof input.openChanges === 'string') {
-        if (!validPolicies.has(input.openChanges)) {
-          return {
-            ok: false,
-            code: 'invalid_selection',
-            reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.',
-          };
-        }
-        openChanges = input.openChanges;
-      } else if (typeof input.openChanges === 'object' && input.openChanges !== null && !Array.isArray(input.openChanges)) {
-        const { left: leftPol, right: rightPol } = input.openChanges;
-        if (
-          (leftPol !== undefined && (typeof leftPol !== 'string' || !validPolicies.has(leftPol))) ||
-          (rightPol !== undefined && (typeof rightPol !== 'string' || !validPolicies.has(rightPol)))
-        ) {
-          return {
-            ok: false,
-            code: 'invalid_selection',
-            reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.',
-          };
-        }
-        openChanges = { ...(leftPol ? { left: leftPol } : {}), ...(rightPol ? { right: rightPol } : {}) };
-      } else {
-        return {
-          ok: false,
-          code: 'invalid_selection',
-          reason: 'Nieprawidłowy tryb obsługi otwartych zmian. Dozwolone wartości: refuse, accept, reject, preserve.',
-        };
-      }
-    }
-
-    const resolveOriginalSide = (
-      rawPath: string,
-      sideLabel: 'Wersja A' | 'Wersja B',
-    ): { ok: true; realPath: string; fileName: string; stat: fs.BigIntStats } | Extract<CompareWorkspaceResult, { ok: false }> => {
-      let realPath: string;
-      try {
-        realPath = this.resolveSandboxPath(rawPath, false);
-        // R6b-B NB2: realpathSync.native resolves canonical case and NFC/NFD normalization on case-insensitive filesystems.
-        realPath = fs.realpathSync.native(realPath);
-      } catch (err) {
-        return {
-          ok: false,
-          code: 'file_not_found',
-          reason: err instanceof Error ? err.message : `Nie znaleziono pliku ${sideLabel}.`,
-        };
-      }
-      const fileName = path.basename(realPath);
-      if (!fileName.toLowerCase().endsWith('.docx')) {
-        return {
-          ok: false,
-          code: 'invalid_selection',
-          reason: `${sideLabel} („${fileName}”) nie jest plikiem .docx. Można porównywać wyłącznie pliki .docx.`,
-        };
-      }
-      const derived = derivedArtifactEnding(fileName);
-      if (derived) {
-        return {
-          ok: false,
-          code: 'derived_file',
-          reason: `${sideLabel} („${fileName}”) kończy się na „${derived.actual}” (${derived.role}). Do porównania wybierz wyłącznie oryginalny plik .docx.`,
-        };
-      }
-      const stat = fs.statSync(realPath, { bigint: true });
-      if (!stat.isFile()) {
-        return {
-          ok: false,
-          code: 'file_not_found',
-          reason: `${sideLabel} („${fileName}”) nie jest zwykłym plikiem w katalogu roboczym.`,
-        };
-      }
-      return { ok: true, realPath, fileName, stat };
-    };
-
-    const leftResolved = resolveOriginalSide(leftRaw, 'Wersja A');
-    if (!leftResolved.ok) return leftResolved;
-    const rightResolved = resolveOriginalSide(rightRaw, 'Wersja B');
-    if (!rightResolved.ok) return rightResolved;
-
-    const sameInode =
-      leftResolved.stat.dev === rightResolved.stat.dev &&
-      leftResolved.stat.ino === rightResolved.stat.ino;
-    if (leftResolved.realPath === rightResolved.realPath || sameInode) {
-      return {
-        ok: false,
-        code: 'same_file',
-        reason: `Wersja A i Wersja B wskazują ten sam plik („${leftResolved.fileName}”). Wybierz dwie różne wersje dokumentu.`,
-      };
-    }
-
-    const overwrite = input.overwrite === true;
-    const outputPath = this.resolveDerivedOutputPath(rightResolved.realPath, '.redline.docx');
-    const outputFileName = path.basename(outputPath);
-    const preTarget = this.checkDerivedOutputTarget(outputPath);
-    if (preTarget.refusal) {
-      return {
-        ok: false,
-        code: 'unsafe_output_path',
-        outputFileName,
-        reason: preTarget.refusal,
-      };
-    }
-
-    if (!overwrite && preTarget.exists) {
-      return {
-        ok: false,
-        code: 'output_exists',
-        outputFileName,
-        reason: `Plik „${outputFileName}” już istnieje w katalogu roboczym; nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowe porównanie.`,
-      };
-    }
-
-    let leftBytes: Uint8Array;
-    let rightBytes: Uint8Array;
-    try {
-      leftBytes = new Uint8Array(fs.readFileSync(leftResolved.realPath));
-    } catch {
-      return {
-        ok: false,
-        code: 'invalid_input',
-        reason: `Nie udało się odczytać pliku Wersji A („${leftResolved.fileName}”).`,
-      };
-    }
-    try {
-      rightBytes = new Uint8Array(fs.readFileSync(rightResolved.realPath));
-    } catch {
-      return {
-        ok: false,
-        code: 'invalid_input',
-        reason: `Nie udało się odczytać pliku Wersji B („${rightResolved.fileName}”).`,
-      };
-    }
-
-    const coreResult = await runCompareInWorker(leftBytes, rightBytes, {
-      author: this.defaultAuthor,
-      openChanges,
-    });
-
-    if (this.closed) {
-      return {
-        ok: false,
-        code: 'compare_engine_failed',
-        reason: COMPARE_WORKER_SHUTDOWN_MESSAGE,
-      };
-    }
-
-    if (!coreResult.ok) {
-      return coreResult;
-    }
-
-    // Re-check lstat (symlink / non-regular) and collision synchronously right before atomic write.
-    const writeTarget = this.checkDerivedOutputTarget(outputPath);
-    if (writeTarget.refusal) {
-      return {
-        ok: false,
-        code: 'unsafe_output_path',
-        outputFileName,
-        reason: writeTarget.refusal,
-      };
-    }
-    if (!overwrite && writeTarget.exists) {
-      return {
-        ok: false,
-        code: 'output_exists',
-        outputFileName,
-        reason: `Plik „${outputFileName}” już istnieje w katalogu roboczym; nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowe porównanie.`,
-      };
-    }
-
-    writeFileAtomicSync(outputPath, coreResult.bytes);
-
-    const fileSha = crypto.createHash('sha256').update(coreResult.bytes).digest('hex');
-    this.compareSequence += 1;
-    const compareId = `${fileSha.slice(0, 24)}-${this.compareSequence}`;
-    while (this.redlineDownloads.size >= 64) {
-      const oldestKey = this.redlineDownloads.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.redlineDownloads.delete(oldestKey);
-    }
-    this.redlineDownloads.set(compareId, { outputPath, fileName: outputFileName, sha256: fileSha });
-    this.latestCompareByPath.set(outputPath, compareId);
-
-    return {
-      ok: true,
-      leftFileName: leftResolved.fileName,
-      rightFileName: rightResolved.fileName,
-      outputFileName,
-      outputPath,
-      sizeBytes: coreResult.bytes.byteLength,
-      downloadUrl: `/api/compare/${encodeURIComponent(compareId)}/download`,
-      compareId,
-      report: coreResult.report,
-    };
+    return this.compare.compareWorkspaceDocuments(input);
   }
 
   /**
@@ -3346,19 +3037,7 @@ export class LexDocxHubService {
    * Throws ExportLinkGoneError (410) when replaced by a newer compare, or Error (404) when missing.
    */
   compareFileFor(compareId: string): { outputPath: string; fileName: string } {
-    const entry = this.redlineDownloads.get(compareId);
-    if (!entry) {
-      throw new Error('Nie znaleziono pliku porównania. Uruchom porównanie ponownie.');
-    }
-    if (!fs.existsSync(entry.outputPath)) {
-      throw new Error(`Plik porównania „${entry.fileName}” nie istnieje już w katalogu roboczym. Uruchom porównanie ponownie.`);
-    }
-    const outputPath = this.resolveSandboxPath(entry.outputPath, false);
-    const gone = 'Ten plik porównania został zastąpiony nowszym; uruchom porównanie ponownie lub użyj nowego linku pobierania.';
-    if (this.latestCompareByPath.get(outputPath) !== compareId || this.sha256File(outputPath) !== entry.sha256) {
-      throw new ExportLinkGoneError(gone);
-    }
-    return { outputPath, fileName: entry.fileName };
+    return this.compare.compareFileFor(compareId);
   }
 
   /** R-WC3 (G2): parses and validates optional openChanges policy (shared by compare-disk). */
@@ -3569,16 +3248,7 @@ export class LexDocxHubService {
 
     writeFileAtomicSync(outputPath, coreResult.bytes);
 
-    const fileSha = crypto.createHash('sha256').update(coreResult.bytes).digest('hex');
-    this.compareSequence += 1;
-    const compareId = `${fileSha.slice(0, 24)}-${this.compareSequence}`;
-    while (this.redlineDownloads.size >= 64) {
-      const oldestKey = this.redlineDownloads.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.redlineDownloads.delete(oldestKey);
-    }
-    this.redlineDownloads.set(compareId, { outputPath, fileName: outputFileName, sha256: fileSha });
-    this.latestCompareByPath.set(outputPath, compareId);
+    const compareId = this.compare.registerRedline(outputPath, outputFileName, coreResult.bytes);
 
     this.appendLog(trimmedDocId, {
       tool: 'compare_disk',
@@ -4171,93 +3841,17 @@ export class LexDocxHubService {
     workingPath: string,
     precomputed?: { original: FileStamp | null; working: FileStamp | null },
   ): void {
-    this.fileStamps.set(
-      docId,
-      precomputed ?? { original: stampFile(originalPath), working: stampFile(workingPath) },
-    );
-    this.lastEmittedExternalKey.delete(docId);
-    this.ensureWatching(docId, originalPath);
+    this.externalWatch.recordFileStamps(docId, originalPath, workingPath, precomputed);
   }
 
   /** R-WC3 review #2: refreshes only the working-copy stamp after writeVerifiedCopy so any concurrent X.docx edit stays detectable. */
   private recordWorkingStamp(docId: string, originalPath: string, workingPath: string): void {
-    const existing = this.fileStamps.get(docId);
-    this.fileStamps.set(docId, {
-      original: existing ? existing.original : stampFile(originalPath),
-      working: stampFile(workingPath),
-    });
-    this.lastEmittedExternalKey.delete(docId);
-    this.ensureWatching(docId, originalPath);
-  }
-
-  /** R-WC3 (G2): arms a lightweight, ref-counted directory fs.watch for an open document (unref'd so tests never hang). */
-  private ensureWatching(docId: string, originalPath: string): void {
-    if (!this.enableDiskWatch || this.closed) return;
-    const dir = path.dirname(originalPath);
-    const existing = this.dirWatchers.get(dir);
-    if (existing) {
-      existing.docIds.add(docId);
-      return;
-    }
-    try {
-      const docIds = new Set<string>([docId]);
-      const watcher = fs.watch(dir, () => {
-        if (this.closed) return;
-        for (const watchedDocId of docIds) {
-          this.scheduleWatchCheck(watchedDocId);
-        }
-      });
-      watcher.unref();
-      watcher.on('error', () => {
-        try {
-          watcher.close();
-        } catch {
-          // ignore
-        }
-        if (this.dirWatchers.get(dir)?.watcher === watcher) {
-          this.dirWatchers.delete(dir);
-        }
-      });
-      this.dirWatchers.set(dir, { watcher, docIds });
-    } catch {
-      // Platform or EMFILE fallback: active checks on open/active/save/export still protect all data.
-    }
-  }
-
-  private scheduleWatchCheck(docId: string): void {
-    if (this.closed) return;
-    const prev = this.watchTimers.get(docId);
-    if (prev) clearTimeout(prev);
-    const timer = setTimeout(() => {
-      this.watchTimers.delete(docId);
-      this.runWatchCheck(docId);
-    }, this.watchDebounceMs);
-    timer.unref();
-    this.watchTimers.set(docId, timer);
-  }
-
-  private runWatchCheck(docId: string): void {
-    if (this.closed) return;
-    const session = this.sessions.get(docId);
-    if (!session) return;
-    const model = session.projection;
-    const changed = this.detectExternalChange(docId, model.originalPath, model.workingPath, 'watch');
-    if (!changed) {
-      this.lastEmittedExternalKey.delete(docId);
-      return;
-    }
-    const dedupKey = `${changed.role}:${changed.change}:${changed.diskSha256 ?? 'removed'}`;
-    if (this.lastEmittedExternalKey.get(docId) === dedupKey) return;
-    this.lastEmittedExternalKey.set(docId, dedupKey);
-    this.emit({ type: 'doc:external_change', docId, payload: changed });
+    this.externalWatch.recordWorkingStamp(docId, originalPath, workingPath);
   }
 
   /** R-WC3 (G2): on-demand check used when a browser refreshes or reconnects (`GET /api/documents/active`). */
   checkExternalChange(docId: string, operation: ExternalChangeOperation = 'open'): ExternalChangeNotice | null {
-    const session = this.sessions.get(docId);
-    if (!session) return null;
-    const model = session.projection;
-    return this.detectExternalChange(docId, model.originalPath, model.workingPath, operation);
+    return this.externalWatch.checkExternalChange(docId, operation);
   }
 
   /** R-WC1 / R-WC3: inspects recorded disk stamps for original and working copy and returns structured notice with diskSha256 when either moved. */
@@ -4267,31 +3861,7 @@ export class LexDocxHubService {
     workingPath: string,
     operation: ExternalChangeOperation = 'save',
   ): ExternalChangeNotice | null {
-    const recorded = this.fileStamps.get(docId);
-    if (!recorded) return null;
-    const original = inspectExternalChange(originalPath, recorded.original);
-    if (original) {
-      return {
-        fileName: path.basename(originalPath),
-        role: 'oryginał',
-        change: original.change,
-        diskSha256: original.diskSha256,
-        detectedAt: new Date().toISOString(),
-        message: externalChangeMessage(originalPath, 'oryginał', original.change, operation),
-      };
-    }
-    const working = inspectExternalChange(workingPath, recorded.working);
-    if (working) {
-      return {
-        fileName: path.basename(workingPath),
-        role: 'kopia robocza',
-        change: working.change,
-        diskSha256: working.diskSha256,
-        detectedAt: new Date().toISOString(),
-        message: externalChangeMessage(workingPath, 'kopia robocza', working.change, operation),
-      };
-    }
-    return null;
+    return this.externalWatch.detectExternalChange(docId, originalPath, workingPath, operation);
   }
 
   /** A4 / R-WC1: refuses a write, export or reset when the original or the working copy changed on disk since the hub last read or wrote it. */
@@ -4301,10 +3871,7 @@ export class LexDocxHubService {
     workingPath: string,
     operation: ExternalChangeOperation = 'save',
   ): void {
-    const changed = this.detectExternalChange(docId, originalPath, workingPath, operation);
-    if (!changed) return;
-    this.emit({ type: 'doc:external_change', docId, payload: changed });
-    throw new ExternalChangeError(changed);
+    this.externalWatch.assertNoExternalChange(docId, originalPath, workingPath, operation);
   }
 
   /**
