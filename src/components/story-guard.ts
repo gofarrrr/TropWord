@@ -17,9 +17,12 @@
  * R3o B5: the comments of others and of the assistant are protected by identity, not by (author, text) alone: each must
  * stay with its author, date, initials, text, anchor in the body (src/core/comment-protection.ts) and thread, and keep its
  * w14:paraId. Authors are compared exactly after trimming, case-sensitive (the hub's rule, isLawyerAuthor).
+ *
+ * PR 6: the packages are read through docx-package-cache.ts: each ArrayBuffer is unzipped and its parts decoded at most
+ * once (the outgoing package of one save is the hub copy of the next). The checks themselves are unchanged.
  */
-import JSZip from 'jszip';
-import { isLawyerAuthor, protectedCommentProblemsOfPackages } from '../core/comment-protection';
+import { isLawyerAuthor, protectedCommentProblems } from '../core/comment-protection';
+import { docxPackage, type CachedDocxPackage } from './docx-package-cache';
 
 /** Parts of the stories that are read-only in the window (and their relationship parts). */
 export const STORY_PART = /^word\/(?:_rels\/)?(?:header\d*|footer\d*|footnotes|endnotes|comments[A-Za-z]*)\.xml(?:\.rels)?$/;
@@ -30,8 +33,6 @@ const COMMENT_LINK_PARTS = ['word/commentsExtended.xml', 'word/commentsIds.xml',
 /** The comment parts judged by their content when the lawyer is known (their relationships may change with them). */
 const isJudgedCommentPart = (name: string): boolean =>
   name === COMMENTS_PART || COMMENT_LINK_PARTS.includes(name) || /^word\/_rels\/comments[A-Za-z]*\.xml\.rels$/.test(name);
-
-const decode = (bytes: Uint8Array): string => new TextDecoder('utf-8').decode(bytes).replace(/^﻿/, '');
 
 const xmlText = (value: string): string => value
   .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
@@ -89,22 +90,23 @@ const sameBytes = (x: Uint8Array | undefined, y: Uint8Array | undefined): boolea
   x !== undefined && y !== undefined && x.length === y.length && x.every((byte, i) => byte === y[i]);
 
 /** Not readable with certainty: the old rule, byte for byte, for the comments part and its link parts. */
-async function bytesOfCommentParts(hubCopy: JSZip, outgoing: JSZip): Promise<string[]> {
+async function bytesOfCommentParts(hubCopy: CachedDocxPackage, outgoing: CachedDocxPackage): Promise<string[]> {
   const changed: string[] = [];
   for (const name of [COMMENTS_PART, ...COMMENT_LINK_PARTS]) {
-    const [x, y] = await Promise.all([hubCopy.file(name)?.async('uint8array'), outgoing.file(name)?.async('uint8array')]);
+    const [x, y] = await Promise.all([hubCopy.partBytes(name), outgoing.partBytes(name)]);
     if ((x || y) && !sameBytes(x, y)) changed.push(name);
   }
   return changed;
 }
 
 /** The judged comment parts that differ (comments of others, or their entries, added, removed or changed). */
-async function commentPartChanges(hubCopy: JSZip, outgoing: JSZip, lawyer: string): Promise<string[]> {
-  const read = async (zip: JSZip, name: string): Promise<Uint8Array | undefined> => zip.file(name)?.async('uint8array');
+async function commentPartChanges(hubCopy: CachedDocxPackage, outgoing: CachedDocxPackage, lawyer: string): Promise<string[]> {
+  const read = (pkg: CachedDocxPackage, name: string): Promise<Uint8Array | undefined> => pkg.partBytes(name);
   const [hubBytes, outBytes] = await Promise.all([read(hubCopy, COMMENTS_PART), read(outgoing, COMMENTS_PART)]);
   const changed: string[] = [];
-  const hubComments = hubBytes ? readComments(decode(hubBytes)) : [];
-  const outComments = outBytes ? readComments(decode(outBytes)) : [];
+  const [hubText, outText] = await Promise.all([hubCopy.partText(COMMENTS_PART), outgoing.partText(COMMENTS_PART)]);
+  const hubComments = hubBytes ? readComments(hubText ?? '') : [];
+  const outComments = outBytes ? readComments(outText ?? '') : [];
   if (hubComments === null || outComments === null) return bytesOfCommentParts(hubCopy, outgoing);
   // Author comparison as the hub's (editor-sync.ts): exactly after trimming, case-sensitive (isLawyerAuthor).
   const others = (comments: CommentFact[]) => comments.filter((comment) => !isLawyerAuthor(comment.author, lawyer));
@@ -113,12 +115,14 @@ async function commentPartChanges(hubCopy: JSZip, outgoing: JSZip, lawyer: strin
   const right = others(outComments).map((comment) => JSON.stringify([comment.author, comment.text]));
   if (!sameMultiset(left, right)) changed.push(COMMENTS_PART);
   // R3o B5: by identity (paraId), date, initials, anchor and thread; null means the body could not be read with certainty.
-  const problems = await protectedCommentProblemsOfPackages(hubCopy, outgoing, lawyer);
+  // Same as protectedCommentProblemsOfPackages, on the comment sources read once per package.
+  const [sourcesBefore, sourcesAfter] = await Promise.all([hubCopy.commentSources(), outgoing.commentSources()]);
+  const problems = protectedCommentProblems(sourcesBefore, sourcesAfter, lawyer);
   if (problems === null) return bytesOfCommentParts(hubCopy, outgoing);
   if (problems.length > 0 && !changed.includes(COMMENTS_PART)) changed.push(COMMENTS_PART);
 
   const protectedParaIds = new Set(protectedBefore.flatMap((comment) => comment.paraIds));
-  const text = async (zip: JSZip, name: string): Promise<string> => { const bytes = await read(zip, name); return bytes ? decode(bytes) : ''; };
+  const text = async (pkg: CachedDocxPackage, name: string): Promise<string> => (await pkg.partText(name)) ?? '';
   const [extendedBefore, extendedAfter, idsBefore, idsAfter, extensibleBefore, extensibleAfter] = await Promise.all([
     text(hubCopy, COMMENT_LINK_PARTS[0]), text(outgoing, COMMENT_LINK_PARTS[0]),
     text(hubCopy, COMMENT_LINK_PARTS[1]), text(outgoing, COMMENT_LINK_PARTS[1]),
@@ -152,13 +156,14 @@ function sameMultiset(left: readonly string[], right: readonly string[]): boolea
  * With `lawyer` the comment parts differ only when a comment of another author (or of the assistant) differs (R3n).
  */
 export async function docxForeignPartChanges(outgoing: ArrayBuffer, hubCopy: ArrayBuffer, lawyer?: string): Promise<string[] | null> {
-  let a: JSZip;
-  let b: JSZip;
+  let pa: CachedDocxPackage;
+  let pb: CachedDocxPackage;
   try {
-    [a, b] = await Promise.all([JSZip.loadAsync(hubCopy), JSZip.loadAsync(outgoing)]);
+    [pa, pb] = await Promise.all([docxPackage(hubCopy), docxPackage(outgoing)]);
   } catch {
     return null;
   }
+  const [a, b] = [pa.zip, pb.zip];
   const judged = (name: string) => lawyer !== undefined && isJudgedCommentPart(name);
   const names = new Set([...Object.keys(a.files), ...Object.keys(b.files)].filter((name) => STORY_PART.test(name) && !judged(name) && !(a.files[name]?.dir || b.files[name]?.dir)));
   const changed: string[] = [];
@@ -169,12 +174,12 @@ export async function docxForeignPartChanges(outgoing: ArrayBuffer, hubCopy: Arr
       changed.push(name);
       continue;
     }
-    const [bx, by] = await Promise.all([x.async('uint8array'), y.async('uint8array')]);
+    const [bx, by] = await Promise.all([pa.partBytes(name), pb.partBytes(name)]);
     if (!sameBytes(bx, by)) changed.push(name);
   }
   if (lawyer !== undefined) {
     try {
-      changed.push(...await commentPartChanges(a, b, lawyer));
+      changed.push(...await commentPartChanges(pa, pb, lawyer));
     } catch {
       return null;
     }

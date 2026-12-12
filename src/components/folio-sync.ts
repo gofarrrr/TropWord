@@ -41,6 +41,34 @@ import type { EditorSaveOutcome } from '../api/hub-client';
 import { docxDirtyParagraphs } from './dirty-paragraphs';
 import { docxForeignPartChanges, FOREIGN_PART_MESSAGE } from './story-guard';
 
+/**
+ * PR 6: User Timing around the steps of a save (`tropword:editor.save`, `tropword:foreignParts`, `tropword:editorSave`),
+ * visible in the browser's performance panel. Never throws and never changes the save: without the API it does nothing.
+ */
+let timingSeq = 0;
+function timingStart(name: string): string | null {
+  try {
+    if (typeof performance === 'undefined' || typeof performance?.mark !== 'function' || typeof performance?.measure !== 'function') return null;
+    const start = `tropword:${name}:start:${++timingSeq}`;
+    performance.mark(start);
+    return start;
+  } catch {
+    return null;
+  }
+}
+function timingEnd(name: string, start: string | null): void {
+  if (start === null) return;
+  try {
+    const measure = `tropword:${name}`;
+    // Only the latest measure of each step is kept (a long session must not grow the timeline).
+    if (typeof performance.clearMeasures === 'function') performance.clearMeasures(measure);
+    performance.measure(measure, start);
+    if (typeof performance.clearMarks === 'function') performance.clearMarks(start);
+  } catch {
+    // timing is never a reason to fail a save
+  }
+}
+
 export const AUTOSAVE_IDLE_MS = 800;
 
 export interface EditorPort {
@@ -329,7 +357,13 @@ export class FolioSync {
       this.status = 'saving';
       this.publish();
       const snap = editor.snapshot(); // the content the serialization below holds
-      const out = await editor.save();
+      const saveMark = timingStart('editor.save');
+      let out: ArrayBuffer | null;
+      try {
+        out = await editor.save();
+      } finally {
+        timingEnd('editor.save', saveMark);
+      }
       if (!out) {
         this.status = 'dirty';
         this.publish();
@@ -337,7 +371,13 @@ export class FolioSync {
       }
       // R3f: only the body may change; anything else (a footnote, a header part, a route not known today) is refused.
       if (this.savedBytes) {
-        const foreign = await this.foreignParts(out, this.savedBytes, this.lawyer);
+        const foreignMark = timingStart('foreignParts');
+        let foreign: string[] | null;
+        try {
+          foreign = await this.foreignParts(out, this.savedBytes, this.lawyer);
+        } finally {
+          timingEnd('foreignParts', foreignMark);
+        }
         if (foreign === null || foreign.length > 0) {
           this.refusal = { reason: FOREIGN_PART_MESSAGE(foreign) };
           this.status = 'dirty';
@@ -351,7 +391,12 @@ export class FolioSync {
         const timedOut = new Promise<never>((_resolve, reject) => {
           timeout = this.timers.set(() => reject(new Error('timeout')), SAVE_TIMEOUT_MS);
         });
-        res = await Promise.race([this.hub.editorSave(this.revision, out), timedOut]);
+        const hubMark = timingStart('editorSave');
+        try {
+          res = await Promise.race([this.hub.editorSave(this.revision, out), timedOut]);
+        } finally {
+          timingEnd('editorSave', hubMark);
+        }
       } catch {
         // R3h: 5xx, network error or no answer: visible "failed", retried with backoff; the content stays.
         this.timedOut = { bytes: out, snap };

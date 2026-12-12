@@ -8,38 +8,14 @@
  * tracked changes. A paragraph without a paraId is named by the closest earlier paragraph that has one. When
  * nothing can be computed the answer is null: the caller reports "unknown" and the hub refuses agent operations on
  * the document (never an empty list).
+ *
+ * The signature itself is computed in docx-package-cache.ts (paragraphSignaturesOfXml), once per package.
  */
-import JSZip from 'jszip';
-import { indexXmlElements, type XmlElementSpan } from '../core/xml-spans';
+import { docxPackage } from './docx-package-cache';
 
-const VOLATILE = /\s(?:w:rsid\w*|w14:textId|w:id|w:date|w16du:dateUtc)\s*=\s*"[^"]*"/g;
-
+/** PR 6: the body and its signatures are read once per ArrayBuffer (docx-package-cache.ts), shared with story-guard.ts. */
 async function paragraphSignatures(bytes: ArrayBuffer): Promise<Array<[string, string]> | null> {
-  const zip = await JSZip.loadAsync(bytes);
-  const part = zip.file('word/document.xml');
-  if (!part) return null;
-  const xml = await part.async('string');
-  // R3d: a nesting-aware scan; a paragraph that holds a text box (with paragraphs of its own) keeps everything up to
-  // its own end tag, so text after the text box belongs to it.
-  const paragraphs: XmlElementSpan[] = [];
-  const walk = (elements: readonly XmlElementSpan[]) => {
-    for (const element of elements) {
-      if (element.name === 'w:p') paragraphs.push(element);
-      walk(element.children);
-    }
-  };
-  walk(indexXmlElements(xml));
-  const out: Array<[string, string]> = [];
-  let last = '';
-  for (const paragraph of paragraphs) {
-    const open = xml.slice(paragraph.start, paragraph.openEnd);
-    const id = /\sw14:paraId\s*=\s*"([0-9A-Fa-f]{1,8})"/.exec(open)?.[1]?.toUpperCase();
-    const name = id ?? last;
-    if (!name) return null;
-    if (id) last = id;
-    out.push([name, xml.slice(paragraph.start, paragraph.end).replace(VOLATILE, '').replace(/\sw14:paraId\s*=\s*"[^"]*"/, '')]);
-  }
-  return out;
+  return (await docxPackage(bytes)).paragraphSignatures();
 }
 
 function grouped(signatures: Array<[string, string]>): Map<string, string> {
