@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -106,7 +106,7 @@ interface InspectorPanelProps {
   editorHasFocus?: boolean;
 }
 
-export function InspectorPanel({
+function InspectorPanelImpl({
   trackedChanges: rawTrackedChanges,
   comments,
   audit,
@@ -1434,3 +1434,5 @@ export function InspectorPanel({
     </aside>
   );
 }
+
+export const InspectorPanel = memo(InspectorPanelImpl);

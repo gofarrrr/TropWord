@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, Download, Eye, X } from 'lucide-react';
 import type {
   CompareWorkspaceResult,
@@ -51,16 +51,18 @@ const FolioDocumentView = lazy(() => import('./components/FolioDocumentView').th
 const RedlinePreviewView = lazy(() => import('./components/RedlinePreviewView').then((m) => ({ default: m.RedlinePreviewView })));
 import { TopBar, type FolioSyncBannerState } from './components/TopBar';
 import { collapseCompanionParagraphMarks } from './components/review-flow';
-import { DocumentSheet } from './components/DocumentSheet';
+const DocumentSheet = lazy(() => import('./components/DocumentSheet').then((m) => ({ default: m.DocumentSheet })));
 import { InspectorPanel } from './components/InspectorPanel';
 import { RedlinePreviewPanel } from './components/RedlinePreviewPanel';
-import { ExportClientModal } from './components/ExportClientModal';
-import { McpConnectModal } from './components/McpConnectModal';
+const ExportClientModal = lazy(() => import('./components/ExportClientModal').then((m) => ({ default: m.ExportClientModal })));
+const McpConnectModal = lazy(() => import('./components/McpConnectModal').then((m) => ({ default: m.McpConnectModal })));
 import { DocumentPickerModal } from './components/DocumentPickerModal';
-import { NewDocumentModal } from './components/NewDocumentModal';
-import { CompareVersionsModal, type DiskCompareContext, type OpenChangesChoice } from './components/CompareVersionsModal';
+const NewDocumentModal = lazy(() => import('./components/NewDocumentModal').then((m) => ({ default: m.NewDocumentModal })));
+import type { DiskCompareContext, OpenChangesChoice } from './components/CompareVersionsModal';
+const CompareVersionsModal = lazy(() => import('./components/CompareVersionsModal').then((m) => ({ default: m.CompareVersionsModal })));
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
-import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
+import type { CommandPaletteItem } from './components/CommandPaletteModal';
+const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
 import { isEditableTarget } from './components/review-flow';
 import { useReviewFlow } from './components/useReviewFlow';
 import { isDarkThemeActive, toggleThemePreference } from './theme';
@@ -226,6 +228,18 @@ export default function App() {
   const [isSavingCopy, setIsSavingCopy] = useState(false);
   const [busyAlias, setBusyAlias] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  // Warm the folio editor chunk while the lawyer is still looking at the file list / the first paint.
+  useEffect(() => {
+    if (connectionState !== 'connected' || ui !== 'folio') return;
+    const warm = () => { void import('./components/FolioDocumentView'); };
+    const w = window as Window & { requestIdleCallback?: (cb: () => void) => number; cancelIdleCallback?: (id: number) => void };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(warm);
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(warm, 200);
+    return () => window.clearTimeout(id);
+  }, [connectionState, ui]);
 
   const notify = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
     const id = Date.now();
@@ -323,14 +337,16 @@ export default function App() {
           audit: LegalAuditReport;
         };
         if (p?.model) {
-          setModel((prev) => {
-            if (prev && prev.docId === p.model.docId && p.model.docRevision < prev.docRevision) {
-              setReloadNonce((n) => n + 1);
-            }
-            return p.model;
+          startTransition(() => {
+            setModel((prev) => {
+              if (prev && prev.docId === p.model.docId && p.model.docRevision < prev.docRevision) {
+                setReloadNonce((n) => n + 1);
+              }
+              return p.model;
+            });
+            setSnapshot(p.snapshot);
+            setAudit(p.audit);
           });
-          setSnapshot(p.snapshot);
-          setAudit(p.audit);
         }
       } else if (event.type === 'audit:report') {
         setAudit(event.payload as LegalAuditReport);
@@ -1755,6 +1771,7 @@ export default function App() {
               />
             </Suspense>
           ) : (
+            <Suspense fallback={<div className="flex-1 p-6 text-label">Wczytywanie…</div>}>
             <DocumentSheet
               model={model}
               lawyerAuthor={defaultAuthor}
@@ -1770,6 +1787,7 @@ export default function App() {
               onResolveComment={handleResolveComment}
               onApplyTypography={handleApplyTypography}
             />
+            </Suspense>
           )}
 
           {/* Floating bottom-center info toast inside canvas column (0px layout shift, strictly above Canvas Micro-Pill) */}
@@ -1878,7 +1896,8 @@ export default function App() {
         )}
       </div>
 
-      {/* Modals */}
+      {/* Modals (the heavy ones are lazy chunks, loaded when first opened) */}
+      <Suspense fallback={null}>
       {showExportModal && (
         <ExportClientModal
           fileName={model.fileName}
@@ -2042,6 +2061,7 @@ export default function App() {
           onClose={() => setShowCommandPalette(false)}
         />
       )}
+      </Suspense>
     </div>
   );
 }

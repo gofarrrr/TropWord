@@ -1121,7 +1121,16 @@ export async function createServer({
       }
       next();
     });
-    app.use(express.static(uiRoot, { dotfiles: 'ignore', index: 'index.html' }));
+    app.use(express.static(uiRoot, {
+      dotfiles: 'ignore',
+      index: 'index.html',
+      setHeaders: (res, filePath) => {
+        // Vite content-hashes everything under /assets; the HTML shell must always be revalidated.
+        const relative = path.relative(uiRoot, filePath).split(path.sep).join('/');
+        if (relative.startsWith('assets/')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        else if (/\.html?$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+      },
+    }));
     // No catch-all: the UI is one page served at "/"; any other path is a plain 404, never index.html.
   } else if (serveUi && !dev) {
     app.get(/^(?!\/(?:api|ws)(?:\/|$)).*/, (_req, res) => {

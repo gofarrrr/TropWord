@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -109,7 +109,7 @@ function describeSyncState(sync: FolioSyncBannerState): {
   };
 }
 
-export function TopBar({
+function TopBarImpl({
   fileName,
   mode,
   wsConnected,
@@ -595,3 +595,5 @@ export function TopBar({
     </header>
   );
 }
+
+export const TopBar = memo(TopBarImpl);

@@ -35,7 +35,7 @@
  * - D3c: on a conflict the lawyer's unsaved paragraph edits are shown next to the hub's new version; one click installs
  *   the new version and types the edits of paragraphs it did not change; the rest stays listed for retyping.
  */
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, MessageSquare, X } from 'lucide-react';
 import { IntlProvider } from 'use-intl';
 import { TextSelection } from 'prosemirror-state';
@@ -321,7 +321,7 @@ const sameDoc = (a: unknown, b: unknown) => a === b || (!!a && !!b && (a as PmNo
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(function FolioDocumentView(
+const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(function FolioDocumentView(
   {
     docId,
     mode = 'review',
@@ -1277,3 +1277,5 @@ export const FolioDocumentView = forwardRef<FolioDocumentViewHandle, Props>(func
     </div>
   );
 });
+
+export const FolioDocumentView = memo(FolioDocumentViewInner);

@@ -72,6 +72,7 @@ import {
   isVerificationOpen,
   normalizeCitationVerifications,
   runLegalAudit,
+  countOpenVerificationFlags,
 } from '../core/legal-audit';
 import { flaggedChangeIds } from '../core/export-gate';
 import { changeFingerprint } from './change-fingerprint';
@@ -613,6 +614,8 @@ export class LexDocxHubService {
   private savedFrom = new Map<string, { revision: number; sha256: string }>();
   private originalBytes = new Map<string, Buffer>();
   private audits = new Map<string, LegalAuditReport>();
+  /** Memo key of the report in `audits`: same model object, docRevision, open flags, checks and options => same report. */
+  private auditMemo = new Map<string, { model: DocumentModel; docRevision: number; flags: number; key: string; report: LegalAuditReport }>();
   private logs = new Map<string, SessionLogEntry[]>();
   private decisions = new Map<string, LawyerDecisionRecord[]>();
   private internalComments = new Map<string, InternalCommentMark[]>();
@@ -1161,6 +1164,32 @@ export class LexDocxHubService {
     });
   }
 
+  /**
+   * runLegalAudit with a memo. Reused only when the model object, docRevision, open verification flags,
+   * the checks and includeOrphanSpaces are all unchanged and the stored report was not replaced meanwhile.
+   */
+  /** @internal exposed for tests */
+  auditForTest(docId: string, model: DocumentModel, checks?: AuditCheckType[], options?: { includeOrphanSpaces?: boolean }): LegalAuditReport {
+    const report = this.auditFor(docId, model, checks, options);
+    this.audits.set(docId, report);
+    return report;
+  }
+
+  private auditFor(docId: string, model: DocumentModel, checks?: AuditCheckType[], options?: { includeOrphanSpaces?: boolean }): LegalAuditReport {
+    const key = `${checks ? checks.join(',') : '*'}|${options?.includeOrphanSpaces === true ? 'orphans' : ''}`;
+    const flags = countOpenVerificationFlags(model);
+    const memo = this.auditMemo.get(docId);
+    if (
+      memo && memo.model === model && memo.docRevision === model.docRevision && memo.flags === flags && memo.key === key &&
+      this.audits.get(docId) === memo.report
+    ) {
+      return memo.report;
+    }
+    const report = runLegalAudit(model, checks, options);
+    this.auditMemo.set(docId, { model, docRevision: model.docRevision, flags, key, report });
+    return report;
+  }
+
   getAudit(docId: string): LegalAuditReport | undefined {
     return this.audits.get(docId);
   }
@@ -1254,7 +1283,7 @@ export class LexDocxHubService {
       this.activeDocId = docId;
       const live = existing.projection;
       const snapshot = await this.snapshotOf(existing, 'full');
-      const audit = this.audits.get(docId) ?? runLegalAudit(live);
+      const audit = this.audits.get(docId) ?? this.auditFor(docId, live);
       this.audits.set(docId, audit);
       if (changed) {
         this.emit({ type: 'doc:external_change', docId, payload: changed });
@@ -1322,7 +1351,7 @@ export class LexDocxHubService {
     // The trial export that fills the lists of blockers compares with the opened original.
     this.originalBytes.set(docId, originalBuffer);
     const snapshot = await this.snapshotOf(session, 'full');
-    const audit = runLegalAudit(model);
+    const audit = this.auditFor(docId, model);
     if (reset && fs.existsSync(workingPath)) fs.unlinkSync(workingPath);
     this.recordFileStamps(docId, realOriginal, workingPath);
     this.sessions.set(docId, session);
@@ -1978,7 +2007,7 @@ export class LexDocxHubService {
 
       this.originalBytes.set(docId, originalBuffer);
       const snapshot = await this.snapshotOf(nextSession, 'full');
-      const audit = runLegalAudit(model);
+      const audit = this.auditFor(docId, model);
       this.recordFileStamps(docId, realOriginal, workingPath, { original: originalStamp, working: workingStamp });
       this.sessions.set(docId, nextSession);
       this.activeDocId = docId;
@@ -2015,7 +2044,7 @@ export class LexDocxHubService {
       const blocked = await this.commitSession(session, []);
       if (blocked) throw new ForeignInvariantError(blocked);
       const snapshot = await this.snapshotOf(session);
-      const audit = runLegalAudit(model);
+      const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
       return model;
@@ -2037,7 +2066,7 @@ export class LexDocxHubService {
         if (blocked) res = { ...res, status: 'rejected', reason: blocked };
       }
       const snapshot = await this.snapshotOf(session);
-      const audit = runLegalAudit(model);
+      const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
       return { result: res, model, snapshot, audit };
@@ -2119,7 +2148,7 @@ export class LexDocxHubService {
       }
 
       const snapshot = await this.snapshotOf(session);
-      const audit = runLegalAudit(model);
+      const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
       const place = targetChange?.locationLabel;
@@ -2200,7 +2229,7 @@ export class LexDocxHubService {
       }
 
       const snapshot = await this.snapshotOf(session);
-      const audit = runLegalAudit(model);
+      const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
       return { count, listedCount, unresolved, decision, decisionMessage, model, snapshot, audit };
@@ -2222,7 +2251,7 @@ export class LexDocxHubService {
         if (blocked) throw new ForeignInvariantError(blocked);
       }
       const snapshot = await this.snapshotOf(session);
-      const audit = runLegalAudit(model);
+      const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
       return { model, snapshot, audit };
@@ -2372,7 +2401,7 @@ export class LexDocxHubService {
       });
       this.persistSession(next);
       const snapshot = await this.snapshotOf(next);
-      const audit = runLegalAudit(next.projection);
+      const audit = this.auditFor(docId, next.projection);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model: next.projection, snapshot, audit } });
       return { removedComments: left.removed, removedRepliesByOthers: left.removed - left.removedAssistant, model: next.projection, snapshot, audit };
@@ -2405,7 +2434,7 @@ export class LexDocxHubService {
         this.appendLog(docId, { tool: 'mark_comment_internal', status: 'applied', summary: `Zdjęto oznaczenie „wewnętrzny” z komentarza, którego nie odnaleziono w pliku (${commentId}).` });
         this.persistSession(session);
         const snapshot = await this.snapshotOf(session);
-        const audit = runLegalAudit(model);
+        const audit = this.auditFor(docId, model);
         this.audits.set(docId, audit);
         this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
         return { model, snapshot, audit };
@@ -2425,7 +2454,7 @@ export class LexDocxHubService {
       });
       this.persistSession(session);
       const snapshot = await this.snapshotOf(session);
-      const audit = runLegalAudit(model);
+      const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
       return { model, snapshot, audit };
@@ -2505,7 +2534,7 @@ export class LexDocxHubService {
       this.persistSession(session);
 
       const snapshot = await this.snapshotOf(session, 'full');
-      const audit = runLegalAudit(model);
+      const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
       return {
@@ -4212,7 +4241,7 @@ export class LexDocxHubService {
             verifications: validation.command.verifications,
           });
           const snapshot = await this.snapshotOf(session);
-          const audit = runLegalAudit(model);
+          const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
           this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
         }
@@ -4268,7 +4297,7 @@ export class LexDocxHubService {
             verifications: validation.command.verifications,
           });
           const snapshot = await this.snapshotOf(session);
-          const audit = runLegalAudit(model);
+          const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
           this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
         }
@@ -4322,7 +4351,7 @@ export class LexDocxHubService {
             verifications: validation.command.verifications,
           });
           const snapshot = await this.snapshotOf(session);
-          const audit = runLegalAudit(model);
+          const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
           this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
         }
@@ -4337,7 +4366,8 @@ export class LexDocxHubService {
           : (['definitions', 'cross_refs', 'citations', 'pre_send'] as AuditCheckType[]);
         const includeOrphanSpaces = args.includeOrphanSpaces === true;
 
-        const audit = runLegalAudit(
+        const audit = this.auditFor(
+          docId,
           model,
           checks.length > 0 ? checks : undefined,
           includeOrphanSpaces ? { includeOrphanSpaces: true } : undefined
@@ -4387,7 +4417,7 @@ export class LexDocxHubService {
           summary: `Zastosowano polską typografię (${scope}, zaktualizowano segmentów: ${res.updatedSegments}).`,
         });
         const snapshot = await this.snapshotOf(session);
-        const audit = runLegalAudit(model);
+        const audit = this.auditFor(docId, model);
         this.audits.set(docId, audit);
         this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
         return res;
@@ -4407,7 +4437,7 @@ export class LexDocxHubService {
           summary: `Zapisano zweryfikowaną kopię roboczą ${saved.workingFileName} (rev.${saved.docRevision}).`,
         });
         const snapshot = await this.snapshotOf(session);
-        const audit = runLegalAudit(model);
+        const audit = this.auditFor(docId, model);
         this.emit({ type: 'doc:state', docId, payload: { model, snapshot, audit } });
         return saved;
       }
@@ -4798,7 +4828,7 @@ export class LexDocxHubService {
         summary: `Zapisano poprawki prawnika z okna (rev.${next.projection.docRevision}).`,
       });
       const snapshot = await this.snapshotOf(next);
-      const audit = runLegalAudit(next.projection);
+      const audit = this.auditFor(docId, next.projection);
       this.audits.set(docId, audit);
       this.emit({ type: 'doc:state', docId, payload: { model: next.projection, snapshot, audit } });
       return { status: 'applied' as const, docRevision: next.projection.docRevision };

@@ -274,9 +274,23 @@ interface CommitScope {
   decided?: ReadonlySet<number>;
 }
 
-async function documentXml(bytes: Uint8Array): Promise<string> {
-  const entry = (await JSZip.loadAsync(bytes)).file('word/document.xml');
-  return entry ? decodeXmlBytes(await entry.async('uint8array'), false) : '';
+/**
+ * Decoded word/document.xml per Uint8Array instance. Package bytes are never mutated in place (every change produces a
+ * new array), so the same instance always decodes to the same XML; repeated calls skip the unzip.
+ */
+const documentXmlCache = new WeakMap<Uint8Array, Promise<string>>();
+
+export function documentXml(bytes: Uint8Array): Promise<string> {
+  let cached = documentXmlCache.get(bytes);
+  if (!cached) {
+    cached = (async () => {
+      const entry = (await JSZip.loadAsync(bytes)).file('word/document.xml');
+      return entry ? decodeXmlBytes(await entry.async('uint8array'), false) : '';
+    })();
+    documentXmlCache.set(bytes, cached);
+    cached.catch(() => documentXmlCache.delete(bytes));
+  }
+  return cached;
 }
 
 const KIND_PL: Record<string, string> = { ins: 'wstawienie', del: 'usunięcie' };
@@ -405,7 +419,7 @@ export class FolioEngineSession implements EngineSession {
   }
 
   /** Re-reads the projection from bytes, keeping the same object (the hub holds a reference to it). */
-  private async rebuild(bytes: Uint8Array, parsed?: DocumentModel): Promise<void> {
+  private async rebuild(bytes: Uint8Array, parsed?: DocumentModel, preloadedDocumentXml?: string): Promise<void> {
     const model = this.projection;
     const fresh = parsed ?? await parseDocxBuffer(bytes, {
       ...this.meta,
@@ -428,8 +442,7 @@ export class FolioEngineSession implements EngineSession {
     this.foldReplies();
     this.applyMetadata();
     const blocks = this.folioBlocks();
-    const zip = await JSZip.loadAsync(bytes);
-    this.documentXml = decodeXmlBytes(await zip.file('word/document.xml')!.async('uint8array'), false);
+    this.documentXml = preloadedDocumentXml ?? await documentXml(bytes);
     this.anchorBlocks = pairByParaId(this.documentXml, blocks);
   }
 
@@ -712,7 +725,7 @@ export class FolioEngineSession implements EngineSession {
     this.current = bytes;
     this.pending = false;
     this.recordShortened(shortened);
-    await this.rebuild(bytes);
+    await this.rebuild(bytes, undefined, bytes === saved && savedXml ? savedXml : undefined);
     return null;
   }
 
@@ -1254,7 +1267,7 @@ export class FolioEngineSession implements EngineSession {
       });
     }
 
-    await this.rebuild(finalBytes);
+    await this.rebuild(finalBytes, undefined, finalXml);
     return null;
   }
 
