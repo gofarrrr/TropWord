@@ -20,8 +20,9 @@ Dziękujemy za zainteresowanie rozwojem **TropWord** (dawniej *LexDocx*) — lok
 ```bash
 npm ci                 # instalacja zależności dokładnie według package-lock.json
 npm run lint           # sprawdzenie typów TypeScript (tsc --noEmit)
-npm run build          # budowa interfejsu webowego do dist/
+npm run build          # budowa interfejsu webowego do dist/ + gotowe pakiety serwera (dist/hub.mjs, dist/mcp-stdio.mjs)
 npm test               # pełny zestaw testów (domyślny silnik folio + testy dwusilnikowe)
+npm test -- --bucket soffice   # tylko pliki testów uruchamiające LibreOffice (lista: scripts/list-tests.mjs)
 npm run test:ooxml     # zestaw testów na starszym silniku ooxml (za flagą do R8)
 npm run test:fuzz      # rozszerzone testy losowe integralności cudzej treści
 npm run test:e2e       # budowa + testy przeglądarkowe Playwright
@@ -32,6 +33,8 @@ Uruchomienie pojedynczego pliku testowego:
 ```bash
 npx tsx --test src/core/legal-audit.test.ts
 ```
+
+Lista plików testowych dla `npm test` i wszystkich zadań CI jest jedna: `scripts/list-tests.mjs`. Nowy katalog z testami dopisz tam (nie w `package.json` ani w `ci.yml`).
 
 Uruchomienie lokalne w trybie deweloperskim (Vite):
 

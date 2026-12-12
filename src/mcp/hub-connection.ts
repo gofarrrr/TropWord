@@ -6,8 +6,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ensureStateDir, hubStateDir, listHubDescriptors, type HubDescriptor } from '../hub/discovery';
+import { findPackageRoot, freshPrebuilt } from '../hub/prebuilt.mjs';
 
 export interface McpOptions {
   workspace?: string;
@@ -106,6 +106,16 @@ async function findRunningHub(options: Pick<McpOptions, 'port' | 'workspace'>): 
   return chooseHub(alive, options);
 }
 
+/**
+ * Node arguments that start the hub: the prebuilt `dist/hub.mjs` when it is built and up to date (no tsx,
+ * faster cold start), otherwise `server.ts` through tsx (dev checkout, missing or stale build).
+ */
+export function hubEntryArgs(packageRoot = findPackageRoot(import.meta.url), env: NodeJS.ProcessEnv = process.env): { args: string[]; prebuilt: boolean } {
+  const bundle = freshPrebuilt(packageRoot, 'hub.mjs', env);
+  if (bundle) return { args: [bundle], prebuilt: true };
+  return { args: ['--import', import.meta.resolve('tsx'), path.join(packageRoot, 'server.ts')], prebuilt: false };
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Removes launch URLs and anything that looks like a token (32+ hex digits) before text reaches the agent. */
@@ -156,9 +166,9 @@ async function startHub(options: McpOptions, timeoutMs = Number(process.env.LEX_
     if (recheck.kind === 'found') return recheck.hub;
     if (recheck.kind === 'mismatch') throw mismatchError(recheck);
 
-    const serverEntry = fileURLToPath(new URL('../../server.ts', import.meta.url));
+    const packageRoot = findPackageRoot(import.meta.url);
     const args = [
-      '--import', import.meta.resolve('tsx'), serverEntry,
+      ...hubEntryArgs(packageRoot).args,
       '--workspace', options.workspace!, '--port', String(options.port ?? 0),
     ];
     if (options.author) args.push('--author', options.author);
@@ -169,7 +179,7 @@ async function startHub(options: McpOptions, timeoutMs = Number(process.env.LEX_
     if (process.env.LEX_UI_DIR?.trim()) hubEnv.LEX_UI_DIR = path.resolve(process.env.LEX_UI_DIR.trim());
     const logFd = fs.openSync(logFile, 'w', 0o600);
     const child = spawn(process.execPath, args, {
-      cwd: path.dirname(serverEntry), detached: true, stdio: ['ignore', logFd, logFd], env: hubEnv,
+      cwd: packageRoot, detached: true, stdio: ['ignore', logFd, logFd], env: hubEnv,
     });
     fs.closeSync(logFd);
     let exitCode: number | null | undefined;

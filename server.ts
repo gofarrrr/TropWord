@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { isIPv4 } from 'node:net';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { ensureStateDir, removeHubDescriptor, writeHubDescriptor, hubStateDir } from './src/hub/discovery';
 import { attachmentDisposition } from './src/hub/file-names';
 import { openInBrowser } from './src/hub/open-browser';
+import { findPackageRoot, isServerBundleFile } from './src/hub/prebuilt.mjs';
 import {
   DocumentNotFoundError,
   ExportLinkGoneError,
@@ -24,8 +25,11 @@ import type { EngineKind } from './src/core/engine-session';
 import { EDITOR_FLUSH_TIMEOUT_MS, type EditorFlushAck } from './src/hub/editor-sync';
 import { EXPORT_OPTION_KEYS, type WorkMode } from './src/core/types';
 
-/** Directory of this package (not the process cwd): the built UI lives in `<packageRoot>/dist`. */
-const packageRoot = path.dirname(fileURLToPath(import.meta.url));
+/**
+ * Directory of this package (not the process cwd): the built UI lives in `<packageRoot>/dist`. Found by walking up
+ * to package.json, so it is the same when this file runs from source (`server.ts`) or as the bundle `dist/hub.mjs`.
+ */
+const packageRoot = findPackageRoot(import.meta.url);
 
 function parseCliArgs(argv: string[]) {
   const args: {
@@ -1110,6 +1114,11 @@ export async function createServer({
         res.status(400).type('text/plain; charset=utf-8').send('Nieprawidłowy adres.');
         return;
       }
+      // dist/ also holds the prebuilt server bundles (scripts/build-server.mjs); the browser never gets them.
+      if (isServerBundleFile(path.posix.normalize(`/${relative.replace(/\\/g, '/')}`).slice(1))) {
+        res.status(404).type('text/plain; charset=utf-8').send('Nie znaleziono.');
+        return;
+      }
       try {
         const real = fs.realpathSync(path.join(realUiRoot, relative));
         if (real !== realUiRoot && !real.startsWith(realUiRoot + path.sep)) {
@@ -1362,9 +1371,14 @@ async function startServer() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/** Starts the hub from the command line: `tsx server.ts …` below, or the prebuilt launcher `node dist/hub.mjs …`. */
+export function runHubCli(): void {
   startServer().catch((err) => {
     console.error('[TropWord Hub] Fatal startup error:', err);
     process.exit(1);
   });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runHubCli();
 }

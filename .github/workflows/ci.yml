@@ -2,6 +2,11 @@ name: CI
 
 # Publiczne repozytorium kointeligencja/TropWord (standardowe runnery Linux są darmowe).
 # Bramka uruchamia się przy pushu na main, na PR do main oraz ręcznie (`gh workflow run ci.yml --ref <gałąź>`).
+#
+# Test files come from ONE list: scripts/list-tests.mjs (run by scripts/run-tests.mjs, also behind `npm test`).
+# It splits them into two disjoint buckets that together are every test file (checked by scripts/prebuilt.test.ts):
+#   - plain:   the sharded `test` and `test-ooxml` jobs (no LibreOffice installed);
+#   - soffice: files that run LibreOffice (`test-soffice`, both engines, the only job installing libreoffice-writer).
 on:
   push:
     branches: [main]
@@ -29,10 +34,11 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run lint
+      # Vite UI + prebuilt server bundles (dist/hub.mjs, dist/mcp-stdio.mjs, workers).
       - run: npm run build
       - run: npm run test:fuzz
 
-  # R5: folio is the default engine and window. Runs the full suite in 4 parallel shards on clean Linux
+  # R5: folio is the default engine and window. Every test file except the LibreOffice ones, in 4 parallel shards
   # (acceptance tests and random tests run on both engines: LEXDOCX_ACCEPTANCE_ENGINES defaults to ooxml,folio).
   test:
     name: Test (${{ matrix.shard }}/4)
@@ -48,13 +54,18 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: LibreOffice and xmllint (tests convert exports to PDF and validate XML)
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libreoffice-writer libxml2-utils
+      - name: xmllint (tests validate XML)
+        run: |
+          if command -v xmllint >/dev/null; then xmllint --version 2>&1 | head -1; exit 0; fi
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/mssql-release.list
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::ForceIPv4=true update -q
+          sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends libxml2-utils
       - run: npm ci --no-audit --no-fund
       - name: Run test shard ${{ matrix.shard }}/4
-        run: npx tsx --test --test-shard=${{ matrix.shard }}/4 src/core/*.test.ts src/components/*.test.ts src/hub/*.test.ts src/server/*.test.ts tests/engine-gate/*.test.ts tests/acceptance/*.test.ts tests/helpers/*.test.ts
+        run: node scripts/run-tests.mjs --bucket plain --shard ${{ matrix.shard }}/4
 
-  # R5: the legacy ooxml engine stays behind the flag until R8 and keeps its whole suite in 2 parallel shards.
+  # R5: the legacy ooxml engine stays behind the flag until R8 and keeps its whole suite (minus the LibreOffice files,
+  # which run in test-soffice) in 2 parallel shards.
   test-ooxml:
     name: Test ooxml (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
@@ -73,13 +84,52 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: LibreOffice and xmllint (tests convert exports to PDF and validate XML)
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libreoffice-writer libxml2-utils
+      - name: xmllint (tests validate XML)
+        run: |
+          if command -v xmllint >/dev/null; then xmllint --version 2>&1 | head -1; exit 0; fi
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/mssql-release.list
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::ForceIPv4=true update -q
+          sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends libxml2-utils
       - run: npm ci --no-audit --no-fund
       - name: Run ooxml test shard ${{ matrix.shard }}/2
-        run: npx tsx --test --test-shard=${{ matrix.shard }}/2 src/core/*.test.ts src/components/*.test.ts src/hub/*.test.ts src/server/*.test.ts tests/engine-gate/*.test.ts tests/acceptance/*.test.ts tests/helpers/*.test.ts
+        run: node scripts/run-tests.mjs --bucket plain --shard ${{ matrix.shard }}/2
+
+  # Test files that run LibreOffice (PDF conversion of exports, optional soffice checks), on both engines with the
+  # same environment as `test` (folio) and `test-ooxml` (ooxml, via package.json "test:ooxml"; keep that env in sync
+  # with the test-ooxml job). The only job that installs libreoffice-writer.
+  test-soffice:
+    name: Test LibreOffice (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [folio, ooxml]
+        include:
+          # `npm test` (no engine variables, as in `test`) and `npm run test:ooxml` (the env of `test-ooxml`).
+          - engine: folio
+            script: test
+          - engine: ooxml
+            script: test:ooxml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: LibreOffice and xmllint (tests convert exports to PDF and validate XML)
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/mssql-release.list
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::ForceIPv4=true update -q
+          sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends libreoffice-writer libxml2-utils
+          soffice --version
+      - run: npm ci --no-audit --no-fund
+      - name: Run LibreOffice tests (${{ matrix.engine }})
+        run: npm run ${{ matrix.script }} -- --bucket soffice
 
   # Browser E2E suite (Chromium Playwright) in 2 parallel shards.
+  # It builds dist/ itself (`npm run build` takes ~2 s on CI) instead of downloading it from lint-build-fuzz: a
+  # `needs:` on that job would hold e2e (the longest job) back until the ~4 min fuzz run finishes.
   # Pinned to ubuntu-24.04 because Playwright 1.55.0 does not yet support ubuntu-26.04.
   e2e:
     name: E2E (${{ matrix.shard }}/2)
@@ -96,8 +146,24 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+      # Playwright installs system packages with apt-get: drop the flaky Microsoft apt sources first.
+      - name: Drop flaky apt sources
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/mssql-release.list
       - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps chromium
+      - name: Install Playwright system dependencies (Chromium from cache)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
       - run: npm run build
       - name: Run Playwright shard ${{ matrix.shard }}/2
         run: npx playwright test --shard=${{ matrix.shard }}/2

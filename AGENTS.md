@@ -18,9 +18,12 @@ Instructions for AI agents (Claude Code, Codex, Gemini and others) working in th
 
 - **[.github/workflows/ci.yml](.github/workflows/ci.yml)** runs on `push` to `main`, `pull_request` to `main`, and manual `workflow_dispatch` (`gh workflow run ci.yml --ref <branch>`), with `concurrency` (`cancel-in-progress: true` per branch). On the public repository `kointeligencja/TropWord`, standard Linux GitHub Actions runners are free and unlimited:
   - `lint-build-fuzz` (`npm run lint`, `npm run build`, `npm run test:fuzz`);
-  - `test` (full `npm test` with LibreOffice + `xmllint`, split into 4 parallel shards);
-  - `test-ooxml` (legacy `ooxml` suite with LibreOffice + `xmllint`, split into 2 parallel shards);
-  - `e2e` (Chromium Playwright suite `tests/e2e/`, split into 2 parallel shards).
+  - `test` (`npm test` files without LibreOffice, with `xmllint`, split into 4 parallel shards);
+  - `test-ooxml` (the same files on the legacy `ooxml` engine, split into 2 parallel shards);
+  - `test-soffice` (the test files that run LibreOffice, on both engines; the only job installing `libreoffice-writer`);
+  - `e2e` (Chromium Playwright suite `tests/e2e/`, split into 2 parallel shards; Playwright Chromium is cached per Playwright version).
+- **Test files come from one list:** [scripts/list-tests.mjs](scripts/list-tests.mjs) (run by `scripts/run-tests.mjs`, behind `npm test` and every CI test job). Add new test directories there, never as globs in `package.json` or `ci.yml`. A test file that calls LibreOffice (`convertToPdf`, `SOFFICE`, `spawnSync('soffice', …)`) lands in the `soffice` bucket automatically; `scripts/prebuilt.test.ts` checks that the buckets cover every file exactly once.
+- **`npm run build`** also bundles the server (`scripts/build-server.mjs`): `dist/hub.mjs`, `dist/mcp-stdio.mjs` and the two workers. `bin/lex-docx-mcp.mjs`, `npm start` and the MCP hub auto-start use them when they are newer than every source file they were built from, and otherwise run the TypeScript sources through `tsx` as before (`LEX_NO_PREBUILT=1` forces the sources).
 - **Mandatory workflow rules for agents:**
   1. **Before running the GitHub gate**, run locally `npm run lint` and **all test files touched or affected by your change** (`npx tsx --test <file>`, `npx playwright test <spec>`).
   2. **Trigger the GitHub Actions gate once**, on a finished, reviewed branch (via a PR to `main` or `gh workflow run ci.yml --ref <branch>`), **never after every incremental fix**.
