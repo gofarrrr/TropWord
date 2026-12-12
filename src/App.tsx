@@ -941,7 +941,7 @@ export default function App() {
   // Stage 3 #1b: clicking a tracked change inside the A4 page selects its matching card in InspectorPanel.
   const reviewScope = reviewFlow.inspectorProps.reviewScope;
   const onChangeReviewScope = reviewFlow.inspectorProps.onChangeReviewScope;
-  const handleSelectRevisionFromPage = useCallback((revId: number) => {
+  const handleSelectRevisionFromPage = useStableHandler((revId: number) => {
     if (!snapshot) return;
     const matched = snapshot.trackedChanges.find(
       (c) => c.revisionIds?.includes(revId) || c.changeId === `chg_${revId}`,
@@ -957,7 +957,7 @@ export default function App() {
     if (matched.author !== 'Asystent' && reviewScope === 'assistant') {
       onChangeReviewScope('all');
     }
-  }, [snapshot, reviewScope, onChangeReviewScope]);
+  });
 
   // Stage 3 #3: real export readiness summary passed to InspectorPanel's calm hand-off card.
   const handoffExportInfo = useMemo(

@@ -173,12 +173,17 @@ test('PR 6: on p3000-lo.docx a warm hub copy (savedBytes) cuts the time of the s
     cold.push(await once(copy(base)));
     warm.push(await once(warmSaved));
   }
-  // The deterministic part: a cold save decodes the hub copy once more, a warm one never.
+  // The deterministic guarantee: a cold save decodes the hub copy once more, a warm one never.
+  // Wall-clock timings are printed for observation rather than asserted so loaded CI VMs never flake on a ~4 ms margin.
   assert.ok(cold.every((round) => round.loads === 3), 'cold: the hub copy once (shared by both guards) and each outgoing copy');
   assert.ok(warm.every((round) => round.loads === 2), 'warm: only the two outgoing copies');
+  // Real save+flush path passes the SAME outgoing ArrayBuffer to both guards: only 1 decode when savedBytes is warm.
+  const sharedOutgoing = copy(outgoing);
+  const sharedLoadsBefore = decodeStats.loads;
+  assert.deepEqual(await docxForeignPartChanges(sharedOutgoing, warmSaved, LAWYER), []);
+  assert.deepEqual(await docxDirtyParagraphs(sharedOutgoing, warmSaved), expected);
+  assert.equal(decodeStats.loads - sharedLoadsBefore, 1, 'warm savedBytes + shared outgoing => single decode across both guards');
   const c = { foreign: fastest(cold.map((r) => r.foreign)), dirty: fastest(cold.map((r) => r.dirty)) };
   const w = { foreign: fastest(warm.map((r) => r.foreign)), dirty: fastest(warm.map((r) => r.dirty)) };
   console.log(`p3000-lo.docx per save (fastest of ${rounds}): foreignParts cold ${c.foreign.toFixed(2)} ms -> warm ${w.foreign.toFixed(2)} ms; dirtyParagraphs cold ${c.dirty.toFixed(2)} ms -> warm ${w.dirty.toFixed(2)} ms`);
-  assert.ok(w.foreign < c.foreign, `foreignParts: warm ${w.foreign} ms, cold ${c.foreign} ms`);
-  assert.ok(w.dirty < c.dirty, `dirtyParagraphs: warm ${w.dirty} ms, cold ${c.dirty} ms`);
 });
