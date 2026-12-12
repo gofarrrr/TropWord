@@ -92,6 +92,9 @@ class HubApiClient {
   private watchedDocId: string | null = null;
   private watchFlush = false;
   private everConnected = false;
+  /** PR5: a Folio window asks the hub for models without blocks/comments (HTTP header + WebSocket subscription). */
+  private slimModel = false;
+  private reconnectListeners = new Set<() => void>();
 
   async initSession(): Promise<BootstrapInfo> {
     // PRD §5: If opened with #token=... from CLI, exchange it for HttpOnly cookie and strip URL hash immediately
@@ -138,8 +141,25 @@ class HubApiClient {
             Authorization: `Bearer ${this.token}`,
           }
         : {}),
+      ...(this.slimModel ? { 'X-Trop-Model': 'slim' } : {}),
       ...extra,
     };
+  }
+
+  /**
+   * PR5: only the Folio window may enable this (the `sheet` view reads `model.blocks`/`model.comments`). Enable it
+   * before the first request that returns a model; toggling re-sends the WebSocket subscription.
+   */
+  setSlimModel(enabled: boolean): void {
+    if (this.slimModel === enabled) return;
+    this.slimModel = enabled;
+    this.sendSubscription();
+  }
+
+  /** PR5: called after the WebSocket opens again following a disconnect (not on the first connection). */
+  subscribeReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
   }
 
   private connectWebSocket(): void {
@@ -154,9 +174,19 @@ class HubApiClient {
       this.ws = socket;
 
       socket.onopen = () => {
+        const reconnected = this.everConnected;
         this.everConnected = true;
         this.sendSubscription();
         this.setConnected(true);
+        if (reconnected) {
+          for (const listener of this.reconnectListeners) {
+            try {
+              listener();
+            } catch {
+              // Isolate listener errors
+            }
+          }
+        }
       };
 
       socket.onmessage = (ev) => {
@@ -240,7 +270,7 @@ class HubApiClient {
   private sendSubscription(): void {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify(this.watchedDocId
-      ? { type: 'subscribe', docId: this.watchedDocId, flush: this.watchFlush }
+      ? { type: 'subscribe', docId: this.watchedDocId, flush: this.watchFlush, ...(this.slimModel ? { slimModel: true } : {}) }
       : { type: 'subscribe', docId: null }));
   }
 

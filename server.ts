@@ -23,7 +23,7 @@ import { COMPARE_WORKER_ERROR_MESSAGE, COMPARE_WORKER_SHUTDOWN_MESSAGE } from '.
 import { PDF_WORKER_ERROR_MESSAGE } from './src/hub/pdf-runner';
 import type { EngineKind } from './src/core/engine-session';
 import { EDITOR_FLUSH_TIMEOUT_MS, type EditorFlushAck } from './src/hub/editor-sync';
-import { EXPORT_OPTION_KEYS, type DocumentSnapshot, type WorkMode } from './src/core/types';
+import { EXPORT_OPTION_KEYS, type DocumentModel, type DocumentSnapshot, type WorkMode } from './src/core/types';
 
 /**
  * Directory of this package (not the process cwd): the built UI lives in `<packageRoot>/dist`. Found by walking up
@@ -151,6 +151,30 @@ export function uiFromEnvironment(value: string | undefined = process.env.LEXDOC
   throw new Error(`Nieznany interfejs „${wanted}” w LEXDOCX_UI. Dostępne: sheet, folio.`);
 }
 
+/**
+ * PR5: the Folio window renders the document from the .docx bytes and the snapshot, never from `model.blocks` or
+ * `model.comments` (only the legacy `sheet` view does), so it may ask for a model without them (~75% of the payload).
+ * Returns a shallow copy: the hub's live model is never mutated.
+ */
+export function slimModelForFolio(model: DocumentModel): DocumentModel {
+  return { ...model, blocks: [], comments: [], blocksOmitted: true };
+}
+
+const isDocumentModel = (value: unknown): value is DocumentModel =>
+  !!value && typeof value === 'object' && Array.isArray((value as { blocks?: unknown }).blocks) && typeof (value as { docId?: unknown }).docId === 'string';
+
+/** PR5: copy of an HTTP answer with its `model` (top-level or `active.model`) slimmed; anything else is returned as is. */
+export function slimResponseBody(body: unknown): unknown {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+  const out = body as { model?: unknown; active?: unknown };
+  if (isDocumentModel(out.model)) return { ...out, model: slimModelForFolio(out.model) };
+  const active = out.active as { model?: unknown } | null | undefined;
+  if (active && typeof active === 'object' && isDocumentModel(active.model)) {
+    return { ...out, active: { ...active, model: slimModelForFolio(active.model) } };
+  }
+  return body;
+}
+
 export async function createServer({
   port = 3000,
   host = '127.0.0.1',
@@ -246,6 +270,11 @@ export async function createServer({
     if (req.headers.origin !== undefined && !isAllowedOrigin(req.headers.origin)) {
       res.status(403).json({ error: 'Nagłówek Origin nie wskazuje lokalnego Huba.' });
       return;
+    }
+    // PR5: a Folio window asks (`X-Trop-Model: slim`) for answers whose `model` carries no blocks/comments.
+    if (req.headers['x-trop-model'] === 'slim') {
+      const json = res.json.bind(res);
+      res.json = (body?: unknown) => json(slimResponseBody(body));
     }
     next();
   });
@@ -1169,16 +1198,28 @@ export async function createServer({
   const wss = new WebSocketServer({ noServer: true });
   const connectedBrowsers = new Set<WebSocket>();
   /** R3 / BEZ-09: the document each window watches; events of a document go only to its windows (audit A7). */
-  const subscriptions = new Map<WebSocket, { docId: string; flush: boolean }>();
+  const subscriptions = new Map<WebSocket, { docId: string; flush: boolean; slimModel: boolean }>();
 
   const send = (ws: WebSocket, data: unknown) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(typeof data === 'string' ? data : JSON.stringify(data));
   };
-  const broadcast = (data: { docId?: string }) => {
-    const payload = JSON.stringify(data);
+  const broadcast = (data: { docId?: string; type?: string; payload?: unknown }) => {
+    // PR5: a `doc:state` is serialized at most twice, full (sheet windows, default) and slim (Folio windows),
+    // each only when a window that needs it is subscribed.
+    const statePayload = data.type === 'doc:state' ? (data.payload as { model?: unknown } | undefined) : undefined;
+    const canSlim = isDocumentModel(statePayload?.model);
+    let full: string | undefined;
+    let slim: string | undefined;
     for (const ws of connectedBrowsers) {
-      if (data.docId !== undefined && subscriptions.get(ws)?.docId !== data.docId) continue;
-      send(ws, payload);
+      const sub = subscriptions.get(ws);
+      if (data.docId !== undefined && sub?.docId !== data.docId) continue;
+      if (canSlim && sub?.slimModel) {
+        slim ??= JSON.stringify({ ...data, payload: { ...statePayload, model: slimModelForFolio(statePayload!.model as DocumentModel) } });
+        send(ws, slim);
+      } else {
+        full ??= JSON.stringify(data);
+        send(ws, full);
+      }
     }
   };
 
@@ -1284,7 +1325,7 @@ export async function createServer({
     broadcast({ type: 'clients:count', payload: { count: connectedBrowsers.size } } as { docId?: string });
 
     ws.on('message', (raw) => {
-      let message: { type?: unknown; docId?: unknown; flush?: unknown; flushId?: unknown; pendingParaIds?: unknown; pendingUnknown?: unknown; caretParaId?: unknown };
+      let message: { type?: unknown; docId?: unknown; flush?: unknown; slimModel?: unknown; flushId?: unknown; pendingParaIds?: unknown; pendingUnknown?: unknown; caretParaId?: unknown };
       try {
         message = JSON.parse(String(raw));
       } catch {
@@ -1292,9 +1333,9 @@ export async function createServer({
       }
       if (message.type === 'subscribe') {
         if (typeof message.docId === 'string' && message.docId) {
-          subscriptions.set(ws, { docId: message.docId, flush: message.flush === true });
+          subscriptions.set(ws, { docId: message.docId, flush: message.flush === true, slimModel: message.slimModel === true });
           // R3d: the window (and the tests) can wait for this instead of a wall-clock delay.
-          send(ws, { type: 'subscribed', docId: message.docId, payload: { flush: message.flush === true } });
+          send(ws, { type: 'subscribed', docId: message.docId, payload: { flush: message.flush === true, ...(message.slimModel === true ? { slimModel: true } : {}) } });
         } else {
           dropWindow(ws);
         }

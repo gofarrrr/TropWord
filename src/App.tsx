@@ -379,12 +379,27 @@ export default function App() {
       }
     });
 
+    // PR5: a doc:state emitted while the WebSocket was down is lost; after a reconnect the window re-reads the active
+    // document (the stateSeq gate drops it when nothing changed meanwhile).
+    const unsubscribeReconnect = hubClient.subscribeReconnect(() => {
+      const docId = shownDocId.current;
+      if (!docId) return;
+      void hubClient.getActiveSession(docId).then((session) => {
+        if (!active || !session || session.model.docId !== shownDocId.current) return;
+        if (applyDocState(session, { transition: true })) setLogs(session.logs ?? []);
+        if (session.externalChange) setExternalChange(session.externalChange);
+      }).catch(() => undefined);
+    });
+
     (async () => {
       try {
         const boot = await hubClient.initSession();
         if (!active) return;
         setDefaultAuthor(boot.author);
-        setUi(boot.ui === 'folio' ? 'folio' : 'sheet');
+        const nextUi = boot.ui === 'folio' ? 'folio' : 'sheet';
+        // PR5: the Folio window never reads model.blocks/comments, so it asks for slim models before the first one.
+        hubClient.setSlimModel(nextUi === 'folio');
+        setUi(nextUi);
         setWorkspaceDir(boot.workspaceDir);
 
         const [session, ws] = await Promise.all([
@@ -423,6 +438,7 @@ export default function App() {
       unsubscribeStatus();
       unsubscribeState();
       unsubscribeWs();
+      unsubscribeReconnect();
     };
   }, []);
 

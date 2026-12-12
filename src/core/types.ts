@@ -343,6 +343,11 @@ export interface DocumentModel {
   dirtyAnchors?: string[];
   /** True when comments were modified in session */
   commentsDirty?: boolean;
+  /**
+   * PR5 (additive): set only on a copy sent to a Folio window that asked for a slim model; `blocks` and `comments`
+   * are then empty there (the hub's model is unchanged). Never set on the hub's own model.
+   */
+  blocksOmitted?: boolean;
 }
 
 export interface SnapshotAnchor {
