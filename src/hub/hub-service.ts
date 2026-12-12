@@ -124,280 +124,48 @@ import {
   untrackedEditMessage,
 } from './editor-sync';
 
-const modelTokens = ['claude-', 'gpt-4', 'gpt-5', 'gemini-'];
 
-/** R4h B4: what happened to the hidden text, as the file that went out shows it (it was checked again after the export was built). */
-function hiddenTextLogSentence(hidden: NonNullable<PreparedExport['hiddenText']>, outputFileName: string): string {
-  if (hidden.action === 'remove') return `Tekst ukryty (liczba miejsc przed eksportem: ${hidden.places}): usunięto z pliku; w pliku wynikowym sprawdzono ponownie, zostało miejsc: ${hidden.remaining} (${outputFileName}).`;
-  if (hidden.remaining === 0) return `Tekst ukryty (liczba miejsc przed eksportem: ${hidden.places}) był tylko w komentarzach, które eksport usunął z pliku; w pliku wynikowym sprawdzono ponownie, nie ma tekstu ukrytego, więc nic nie zachowano (${outputFileName}).`;
-  return `Tekst ukryty: zachowano w pliku na decyzję prawnika ${hidden.remaining} z ${hidden.places} miejsc${hidden.remaining < hidden.places ? ' (reszta była w komentarzach, które eksport usunął)' : ''} (${outputFileName}).`;
-}
+import {
+  DocumentNotFoundError,
+  ExportLinkGoneError,
+  ExportOutputExistsError,
+  ExternalChangeError,
+  RedlinePreviewNotFoundError,
+  ReloadConfirmationRequiredError,
+} from './hub-errors';
+import type { CommentIdentity, EditorFlushGuard, ExportInfo, HubEvent, InternalCommentMark, PersistedSessionSidecar, PreparedExport } from './hub-types';
+import { hashCleanDocxPackage, readSessionSidecar, unreadableFile, writeFileAtomicSync } from './hub-files';
+import {
+  PDF_HUB_SENTENCES,
+  authorIllegalCharacterMessage,
+  confirmationWithoutFingerprintsMessage,
+  confirmationWithoutIdsMessage,
+  describeLeak,
+  flaggedAcceptanceMessage,
+  flaggedConfirmationStaleMessage,
+  flaggedContentChangedMessage,
+  hiddenTextLogSentence,
+  internalMarkLostMessage,
+  modelTokens,
+  needsFolioMessage,
+  threadChangedMessage,
+  threadFingerprintsMissingMessage,
+  validateExportOptions,
+} from './export-messages';
 
-interface PreparedExport {
-  targetAuthor: string;
-  buffer: Uint8Array;
-  exportDateMinute: string;
-  authorRemappedCount: number;
-  revisionDateUpdatedCount: number;
-  rsidStrippedCount: number;
-  assistantLeakCount: number;
-  leakAudit: ZipLeakAudit;
-  folioMarkupRemovedCount: number;
-  assistantCommentsExcluded?: number;
-  assistantCommentsIncluded?: number;
-  otherCommentsExcluded?: number;
-  hiddenText?: { action: 'remove' | 'keep'; places: number; remaining: number };
-  /** Clean: the changes with an open verification flag that this export accepts (the lawyer confirmed them). */
-  flaggedChanges: Array<{ changeId: string; author: string }>;
-  /** Clean: the changes without a flag that this export accepts (R4g D8). */
-  ordinaryChanges: Array<{ changeId: string; author: string }>;
-}
-
-function validateExportOptions(options: unknown): ExportOptions {
-  if (options === undefined || options === null) return {};
-  if (typeof options !== 'object' || Array.isArray(options)) throw new Error('Opcje eksportu muszą być obiektem.');
-  const { assistantComments, includeAssistantCommentIds, includeAssistantCommentFingerprints, hiddenText, confirmFlaggedAcceptance, confirmedChangeIds, confirmedDocRevision, confirmedFingerprints, overwrite } = options as Record<string, unknown>;
-  if (includeAssistantCommentIds !== undefined && (!Array.isArray(includeAssistantCommentIds) || includeAssistantCommentIds.some((id) => typeof id !== 'string'))) {
-    throw new Error('Pole includeAssistantCommentIds eksportu musi być listą identyfikatorów komentarzy (tekst).');
-  }
-  if (includeAssistantCommentFingerprints !== undefined && (includeAssistantCommentFingerprints === null || typeof includeAssistantCommentFingerprints !== 'object' || Array.isArray(includeAssistantCommentFingerprints) ||
-      Object.values(includeAssistantCommentFingerprints).some((fingerprint) => typeof fingerprint !== 'string'))) {
-    throw new Error('Pole includeAssistantCommentFingerprints eksportu musi być obiektem: identyfikator wątku i odcisk jego treści (tekst).');
-  }
-  if (hiddenText !== undefined && (hiddenText === null || typeof hiddenText !== 'object' || Array.isArray(hiddenText) ||
-      !['remove', 'keep'].includes((hiddenText as Record<string, unknown>).action as string) || typeof (hiddenText as Record<string, unknown>).fingerprint !== 'string')) {
-    throw new Error('Pole hiddenText eksportu musi być obiektem z polami action (remove lub keep) i fingerprint (tekst).');
-  }
-  if (includeAssistantCommentIds !== undefined && assistantComments !== undefined) {
-    throw new Error('Wybierz albo pole assistantComments, albo pole includeAssistantCommentIds eksportu; oba naraz są sprzeczne.');
-  }
-  if (assistantComments !== undefined && assistantComments !== 'include' && assistantComments !== 'exclude') {
-    throw new Error('Pole assistantComments eksportu musi mieć wartość include lub exclude.');
-  }
-  if (confirmFlaggedAcceptance !== undefined && typeof confirmFlaggedAcceptance !== 'boolean') {
-    throw new Error('Pole confirmFlaggedAcceptance eksportu musi być wartością logiczną (true lub false).');
-  }
-  if (confirmedChangeIds !== undefined && (!Array.isArray(confirmedChangeIds) || confirmedChangeIds.some((id) => typeof id !== 'string'))) {
-    throw new Error('Pole confirmedChangeIds eksportu musi być listą identyfikatorów zmian (tekst).');
-  }
-  if (confirmedDocRevision !== undefined && !Number.isInteger(confirmedDocRevision)) {
-    throw new Error('Pole confirmedDocRevision eksportu musi być liczbą całkowitą (numer wersji dokumentu).');
-  }
-  if (confirmedFingerprints !== undefined && (confirmedFingerprints === null || typeof confirmedFingerprints !== 'object' || Array.isArray(confirmedFingerprints) ||
-      Object.values(confirmedFingerprints).some((fingerprint) => typeof fingerprint !== 'string'))) {
-    throw new Error('Pole confirmedFingerprints eksportu musi być obiektem: identyfikator zmiany i odcisk jej treści (tekst).');
-  }
-  if (overwrite !== undefined && typeof overwrite !== 'boolean') {
-    throw new Error('Pole overwrite eksportu musi być wartością logiczną (true lub false).');
-  }
-  return {
-    assistantComments,
-    includeAssistantCommentIds: includeAssistantCommentIds as string[] | undefined,
-    includeAssistantCommentFingerprints: includeAssistantCommentFingerprints as Record<string, string> | undefined,
-    hiddenText: hiddenText as ExportOptions['hiddenText'],
-    confirmFlaggedAcceptance,
-    confirmedChangeIds: confirmedChangeIds as string[] | undefined,
-    confirmedDocRevision: confirmedDocRevision as number | undefined,
-    confirmedFingerprints: confirmedFingerprints as Record<string, string> | undefined,
-    overwrite,
-  };
-}
-
-/** DEC-04: the sentence of the refusal; its numbers are what the hub counted in the document. */
-function flaggedAcceptanceMessage(changes: ReadonlyArray<{ verifications?: CitationVerification[]; detectedCitations?: string[] }>): string {
-  const places = changes.reduce((sum, change) => {
-    const count = change.verifications?.length
-      ? change.verifications.filter(isVerificationOpen).length
-      : buildInitialVerifications(change.detectedCitations ?? []).length;
-    return sum + (count > 0 ? count : 1);
-  }, 0);
-  return `Eksport czysty (.final.docx) przyjąłby zmiany oznaczone jako „do sprawdzenia” (liczba zmian: ${changes.length}, liczba miejsc do sprawdzenia: ${places}). Potwierdź ich sprawdzenie w oknie eksportu albo rozstrzygnij je pojedynczo przed eksportem.`;
-}
-
-const threadFingerprintsMissingMessage = 'Wybór wątków komentarzy nie zawiera odcisków ich treści (pole includeAssistantCommentFingerprints). Otwórz okno eksportu i wybierz wątki jeszcze raz.';
-const threadChangedMessage = (id: string): string => `Wątek komentarzy zmienił się po wyborze (identyfikator ${id}): treść lub autorzy komentarzy są inni niż wtedy, gdy go wybrano (sprawdzono odcisk treści wątku). Otwórz okno eksportu i wybierz jeszcze raz.`;
-const needsFolioMessage = (what: string): string => `${what} jest dostępne tylko w silniku folio: silnik ooxml zapisuje komentarze bez trwałego identyfikatora akapitu (w14:paraId), więc po zapisie nie da się ich pewnie rozpoznać. Uruchom TropWord z silnikiem folio (LEXDOCX_ENGINE=folio); nic się nie zmieniło.`;
-const internalMarkLostMessage = (previews: readonly string[]): string => `Komentarz oznaczony jako wewnętrzny nie został odnaleziony w pliku (liczba takich komentarzy: ${previews.length}; początek: ${previews.map((preview) => `„${preview || '(bez tekstu)'}”`).join(', ')}). Po przenumerowaniu lub zmianie tekstu nie da się go jednoznacznie odróżnić od innych komentarzy, więc nie przeniosłem oznaczenia na żaden inny komentarz. Zdejmij stare oznaczenie (pole lostInternalMarks w snapshocie, ten sam identyfikator w setCommentInternal z internal: false) i oznacz ten komentarz ponownie; do tego czasu eksport ze zmianami jest zablokowany, żeby komentarz nie trafił do drugiej strony.`;
-
-const confirmationWithoutIdsMessage = 'Potwierdzenie nie wskazuje zmian do sprawdzenia ani wersji dokumentu. Otwórz okno eksportu i potwierdź jeszcze raz.';
-
-/** R4b: every number is what the hub counted when it compared the confirmation with the document. */
-function flaggedConfirmationStaleMessage(confirmed: number, now: number, unconfirmed: number, confirmedRevision: number, currentRevision: number): string {
-  return `Dokument zmienił się po potwierdzeniu: potwierdzone zmiany do sprawdzenia: ${confirmed}, zmiany do sprawdzenia teraz: ${now}, w tym niepotwierdzone: ${unconfirmed}; wersja potwierdzona: ${confirmedRevision}, bieżąca: ${currentRevision}. Otwórz okno eksportu ponownie i potwierdź jeszcze raz.`;
-}
-
-const confirmationWithoutFingerprintsMessage = 'Potwierdzenie nie wskazuje treści zmian do sprawdzenia. Otwórz okno eksportu i potwierdź jeszcze raz.';
-
-/** R4c: the number is how many flagged changes have another content than the one the lawyer confirmed. */
-function flaggedContentChangedMessage(changed: number): string {
-  return `Treść zmian do sprawdzenia zmieniła się po potwierdzeniu (liczba zmian ze zmienioną treścią: ${changed}). Otwórz okno eksportu ponownie i potwierdź jeszcze raz.`;
-}
-
-interface ExportInfo {
-  redline: string[];
-  /** Redline with the assistant's comments left in; only when there are such comments. */
-  redlineWithComments?: string[];
-  clean: string[];
-  assistantComments: number;
-  /** R4g B4: the hidden text of the package; its sentence is in the three lists above. */
-  hiddenText?: NonNullable<DocumentSnapshot['hiddenText']>;
-  /** R-PDF-F (additive): fonts used in the document that are not among the 8 bundled @stll/folio-fonts families. */
-  missingFonts?: PdfMissingFont[];
-}
-
-interface PersistedSessionSidecar {
-  docId: string;
-  fileName: string;
-  originalSha256: string;
-  /** R-WC2 (additive): SHA-256 of X.asystent.docx as last written by the hub. Absent in older sidecars. */
-  workingSha256?: string;
-  docRevision: number;
-  mode: WorkMode;
-  savedAt: string;
-  changeReasons: SessionMetadata['changeReasons'];
-  /** R-WC2 (additive): content descriptors for changes in changeReasons, for safe re-pairing after external w:id renumbering. */
-  changeFingerprints?: Record<string, ChangeContentFingerprint>;
-  commentMeta: SessionMetadata['commentMeta'];
-  /** Lawyer decision journal (Trop dziennik.jsonl equivalent) */
-  decisions: LawyerDecisionRecord[];
-  log: SessionLogEntry[];
-  /** R4g B5 (additive): comments of the lawyer marked internal; the marker lives here, never in the docx. */
-  internalComments?: InternalCommentMark[];
-  /** R4h A (additive): the identities of the comments (see CommentIdentity). */
-  commentIdentities?: CommentIdentity[];
-  /** R-WC5 (G4, additive): author aliases explicitly confirmed by the lawyer as their own for this document. Absent when empty. */
-  confirmedAuthorAliases?: string[];
-}
-
-/**
- * A comment of the lawyer kept out of the exports, by the identity the hub gave it (R4h A): `commentId` is a stable id of the
- * hub (`cm_…`), not the number of the comment in the package, which the window renumbers and which can be used again.
- */
-interface InternalCommentMark {
-  commentId: string;
-}
-
-/**
- * R4h A: what the hub knows about one comment besides its package number. The identity follows the comment through saves, the
- * renumbering by the window and a restart: first by its durable id (when the package has one), then by number, author and text,
- * then by author and text alone. A comment that none of these finds again is lost, never guessed.
- */
-interface CommentIdentity {
-  id: string;
-  wid: string;
-  author: string;
-  textHash: string;
-  durableId?: string;
-  /** The first 60 characters of the text, to name the comment to the lawyer. */
-  preview?: string;
-  /** The usable w14:paraIds of the comment (unique in the package, below 0x80000000); a thread is linked by them, not by w:id. */
-  paraIds?: string[];
-}
-
-export interface HubEvent {
-  type: 'doc:state' | 'audit:report' | 'session:log' | 'clients:count' | 'doc:revision' | 'editor:flush' | 'editor:release' | 'doc:external_change';
-  docId?: string;
-  payload: unknown;
-}
-
-/**
- * Atomic file write: write to temp file in same directory -> fsync -> renameSync.
- * Prevents truncated or half-written files on crash/power loss (PRD review pkt 10b).
- */
-const leakPositionLabel = {
-  author: 'w danych autora zmiany, twórcy pliku albo autora ostatniej zmiany pliku',
-  style: 'w nazwie stylu',
-  text: 'w tekście',
-  metadata: 'w pozostałych danych pliku, poza autorem zmiany, twórcą pliku, autorem ostatniej zmiany pliku, nazwą stylu i tekstem',
-  tool: 'w znacznikach narzędzia edycji',
+export {
+  DocumentNotFoundError,
+  ExportLinkGoneError,
+  ExportOutputExistsError,
+  ExternalChangeError,
+  RedlinePreviewNotFoundError,
+  ReloadConfirmationRequiredError,
+  PDF_HUB_SENTENCES,
+  authorIllegalCharacterMessage,
+  describeLeak,
+  writeFileAtomicSync,
 };
-
-/**
- * One refusal sentence per leak. A leak with forbiddenOccurrences is an identity attribute that
- * folds to the assistant name (any case, invisible characters, character codes); it is named as
- * such, with its own count, because the count of the visible string may well be zero.
- */
-export function describeLeak(
-  { file, pattern, positionClass, exportCount, originalCount, forbiddenOccurrences }: ZipLeakAudit['leaks'][number],
-  docId: string,
-  modelTokens: readonly string[],
-): string {
-  if (positionClass === 'tool') {
-    return `${file} — ślad narzędzia edycji (przestrzeń nazw „${pattern}…”), liczba wystąpień w eksporcie: ${exportCount}.`;
-  }
-  const category = pattern === 'Asystent' ? 'ciąg „Asystent”'
-    : modelTokens.includes(pattern) ? `identyfikator modelu „${pattern}”`
-    : pattern === docId ? 'identyfikator dokumentu'
-    : 'ścieżka katalogu roboczego';
-  const identity = forbiddenOccurrences > 0
-    ? `${file} — atrybut author, initials lub userId o wartości „${pattern}” (także w zapisie z innymi wielkimi literami, znakami niewidocznymi lub kodami znaków), liczba takich atrybutów w eksporcie: ${forbiddenOccurrences}.`
-    : '';
-  const counted = exportCount > originalCount || !identity
-    ? `${file} — ${category} ${leakPositionLabel[positionClass]}, liczba wystąpień w eksporcie: ${exportCount}, liczba wystąpień w otwartym oryginale: ${originalCount}.`
-    : '';
-  return [identity, counted].filter(Boolean).join(' ');
-}
-
-function unreadableFile(file: string, cause: unknown): Error {
-  return new Error(`Pliku „${path.basename(file)}” nie udało się odczytać i nie został nadpisany.`, { cause });
-}
-
-function readSessionSidecar(file: string): PersistedSessionSidecar | undefined {
-  if (!fs.existsSync(file)) return undefined;
-  try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8')) as PersistedSessionSidecar;
-    if (
-      !data || typeof data.fileName !== 'string' || typeof data.docRevision !== 'number' ||
-      (data.mode !== 'review' && data.mode !== 'draft') ||
-      (data.workingSha256 !== undefined && typeof data.workingSha256 !== 'string') ||
-      (data.confirmedAuthorAliases !== undefined &&
-        (!Array.isArray(data.confirmedAuthorAliases) || !data.confirmedAuthorAliases.every((a) => typeof a === 'string'))) ||
-      (data.decisions !== undefined && !Array.isArray(data.decisions)) ||
-      (data.log !== undefined && !Array.isArray(data.log))
-    ) {
-      throw new TypeError('Invalid session sidecar');
-    }
-    return data;
-  } catch (error) {
-    throw unreadableFile(file, error);
-  }
-}
-
-export function writeFileAtomicSync(targetPath: string, data: Uint8Array | string): void {
-  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
-  const fd = fs.openSync(tmpPath, 'w', 0o600);
-  let closed = false;
-  try {
-    if (typeof data === 'string') {
-      fs.writeSync(fd, data, 0, 'utf8');
-    } else {
-      fs.writeSync(fd, data, 0, data.byteLength, 0);
-    }
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    closed = true;
-    fs.renameSync(tmpPath, targetPath);
-  } catch (err) {
-    if (!closed) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close failure
-      }
-    }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Ignore cleanup failure
-    }
-    throw err;
-  }
-}
-
-/** PROP-09 for author names: the name goes into w:author and docProps, so an XML-illegal character is refused up front. */
-export function authorIllegalCharacterMessage(code: string): string {
-  return `Nazwisko autora zawiera znak niedozwolony w XML (${code}), którego Word nie zapisze. Usuń ten znak z nazwiska.`;
-}
+export type { HubEvent };
 
 /**
  * R2f (item 3): the place and length change of an untracked edit, counted like the guard counts a marker's offset —
@@ -406,76 +174,6 @@ export function authorIllegalCharacterMessage(code: string): string {
 function editOf(anchorId: string, start: number, end: number, newText: string): OperationEdit {
   const oneCharDelta = (newText.match(/[\t\n]/g) ?? []).length;
   return { anchorId, start, end, delta: newText.length - oneCharDelta - (end - start), oneCharDelta };
-}
-
-/** R4k: the download link of an export that a newer export or a change of the document has replaced (HTTP 410). */
-/** R3p B3a: what an agent operation carries from the window's flush to the document queue (see editingRefusal). */
-interface EditorFlushGuard {
-  flushId?: string;
-  ack?: EditorFlushAck;
-}
-
-export class ExportLinkGoneError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ExportLinkGoneError';
-  }
-}
-
-export class RedlinePreviewNotFoundError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'RedlinePreviewNotFoundError';
-  }
-}
-
-/** R-WC1: an external change to X.docx or X.asystent.docx refused a save, export, or reset. Extends ForeignInvariantError so commitSession / save_working_copy keep returning a structured refusal. */
-export class ExternalChangeError extends ForeignInvariantError {
-  readonly code = 'external_change' as const;
-  readonly info: ExternalChangeNotice;
-  constructor(info: ExternalChangeNotice) {
-    super(info.message);
-    this.name = 'ExternalChangeError';
-    this.info = info;
-  }
-}
-
-/** R-WC4: X.klient.docx or X.final.docx already exists and was not written unchanged by this hub session; requires overwrite: true. */
-export class ExportOutputExistsError extends Error {
-  readonly code = 'output_exists' as const;
-  readonly outputFileName: string;
-  constructor(outputFileName: string, message: string) {
-    super(message);
-    this.name = 'ExportOutputExistsError';
-    this.outputFileName = outputFileName;
-  }
-}
-
-/** R-WC1: reloadDocument would discard unsaved or diverged Assistant changes in memory; requires confirm: true. */
-export class ReloadConfirmationRequiredError extends Error {
-  readonly code = 'reload_confirmation_required' as const;
-  readonly assistantChangesCount: number;
-  readonly assistantCommentsCount: number;
-  readonly dirtyParagraphsCount: number;
-  constructor(
-    message: string,
-    counts: { assistantChangesCount: number; assistantCommentsCount: number; dirtyParagraphsCount: number },
-  ) {
-    super(message);
-    this.name = 'ReloadConfirmationRequiredError';
-    this.assistantChangesCount = counts.assistantChangesCount;
-    this.assistantCommentsCount = counts.assistantCommentsCount;
-    this.dirtyParagraphsCount = counts.dirtyParagraphsCount;
-  }
-}
-
-/** R-WC1: reloadDocument called with an unknown docId (HTTP 404). */
-export class DocumentNotFoundError extends Error {
-  readonly code = 'document_not_found' as const;
-  constructor(docId: string) {
-    super(`Nie znaleziono dokumentu ${docId}`);
-    this.name = 'DocumentNotFoundError';
-  }
 }
 
 /** The changeIds among `ids` that carry this w:id (folio: chg_<w:id>; the old engine: chg_<hash>_<w:id>). */
@@ -544,46 +242,6 @@ export function carrySplitMetadata<M>(
   return out;
 }
 
-export const PDF_HUB_SENTENCES = {
-  missingDocId: 'Wskaż otwarty dokument (docId), dla którego ma zostać zapisany plik PDF.',
-  invalidWarningConfirmation:
-    'Pole warningConfirmation eksportu PDF musi być obiektem z polami fingerprint, docId, cleanContentSha256 (tekst) i docRevision (liczba całkowita).',
-  staleDocId:
-    'Potwierdzenie ostrzeżeń PDF dotyczy innego dokumentu. Sprawdź ostrzeżenia tego dokumentu i potwierdź ponownie.',
-  staleRevision: (confirmed: number, current: number) =>
-    `Dokument zmienił się po potwierdzeniu ostrzeżeń PDF (wersja potwierdzona: ${confirmed}, bieżąca: ${current}). Sprawdź ostrzeżenia i potwierdź ponownie.`,
-  staleCleanContent:
-    'Treść czystej wersji dokumentu zmieniła się po potwierdzeniu ostrzeżeń PDF. Sprawdź aktualne ostrzeżenia i potwierdź ponownie.',
-  invalidExportMode: 'Pole mode eksportu musi mieć wartość clean, redline lub pdf.',
-} as const;
-
-/**
- * Deterministic SHA-256 of the clean `.docx` package contents (sorted entry paths + uncompressed
- * bytes, ignoring volatile ZIP entry mtimes and `docProps/core.xml` `dcterms:modified`).
- */
-async function hashCleanDocxPackage(docxBytes: Uint8Array | Buffer): Promise<string> {
-  const zip = await JSZip.loadAsync(docxBytes);
-  const hash = crypto.createHash('sha256');
-  const names = Object.keys(zip.files)
-    .filter((n) => !zip.files[n].dir)
-    .sort();
-  for (const name of names) {
-    let bytes = await zip.file(name)!.async('nodebuffer');
-    if (name === 'docProps/core.xml') {
-      const normalized = bytes
-        .toString('utf8')
-        .replace(/<dcterms:modified\b[^>]*>[\s\S]*?<\/dcterms:modified>/g, '<dcterms:modified/>');
-      bytes = Buffer.from(normalized, 'utf8');
-    }
-    hash.update(name, 'utf8');
-    hash.update('\0');
-    hash.update(String(bytes.byteLength), 'ascii');
-    hash.update('\0');
-    hash.update(bytes);
-    hash.update('\0');
-  }
-  return hash.digest('hex');
-}
 
 export class LexDocxHubService {
   readonly workspaceDir: string;

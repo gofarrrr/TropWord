@@ -419,11 +419,16 @@ test('R6b-07 reject/preserve policies, directory-named .docx refusal, deleted do
     },
   );
 
-  // Lazy loading check: hub-service.ts and server.ts must never statically import docxodus or compare-versions.
-  const hubSrc = await fs.readFile(path.resolve(process.cwd(), 'src/hub/hub-service.ts'), 'utf8');
+  // Lazy loading check: hub-service.ts, its extracted leaf modules and server.ts must never statically import docxodus or compare-versions.
+  const hubDir = path.resolve(process.cwd(), 'src/hub');
+  const hubFiles = ['hub-service.ts', ...(await fs.readdir(hubDir)).filter((name) => /^(hub-.*|export-messages)\.ts$/.test(name) && !name.endsWith('.test.ts'))];
+  for (const leaf of ['hub-errors.ts', 'hub-types.ts', 'hub-files.ts', 'export-messages.ts']) assert.ok(hubFiles.includes(leaf), `${leaf} missing from the lazy-loading check`);
+  for (const name of new Set(hubFiles)) {
+    const hubSrc = await fs.readFile(path.join(hubDir, name), 'utf8');
+    assert.doesNotMatch(hubSrc, /from ['"]docxodus/, name);
+    assert.doesNotMatch(hubSrc, /from ['"]\.\.\/core\/compare-versions/, name);
+  }
   const serverSrc = await fs.readFile(path.resolve(process.cwd(), 'server.ts'), 'utf8');
-  assert.doesNotMatch(hubSrc, /from ['"]docxodus/);
-  assert.doesNotMatch(hubSrc, /from ['"]\.\.\/core\/compare-versions/);
   assert.doesNotMatch(serverSrc, /from ['"]docxodus/);
   assert.doesNotMatch(serverSrc, /from ['"]\.\/src\/core\/compare-versions/);
 });
