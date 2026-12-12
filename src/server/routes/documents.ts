@@ -1,0 +1,260 @@
+import express from 'express';
+import { DocumentNotFoundError, ExternalChangeError, ReloadConfirmationRequiredError } from '../../hub/hub-service';
+import type { WorkMode } from '../../core/types';
+import type { ServerRouteContext } from './route-context';
+
+export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }: ServerRouteContext): void {
+  app.post('/api/documents/open', requireAuth, async (req, res) => {
+    try {
+      const filePath = String(req.body?.filePath || '');
+      const mode: WorkMode = req.body?.mode === 'draft' ? 'draft' : 'review';
+      const opened = await hub.openDocument(filePath, mode);
+      res.json(withStateStamp({
+        docId: opened.docId,
+        restoredFromCheckpoint: opened.restoredFromCheckpoint,
+        model: opened.model,
+        snapshot: opened.snapshot,
+        audit: opened.audit,
+        logs: hub.getSessionLogs(opened.docId),
+        ...(opened.externalChange ? { externalChange: opened.externalChange } : {}),
+      }));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się otworzyć dokumentu.' });
+    }
+  });
+
+  // R-WC1 / G2: discards the in-memory session and reloads the document from disk without restarting the hub.
+  app.post('/api/reload', requireAuth, async (req, res) => {
+    try {
+      const docId = typeof req.body?.docId === 'string' ? req.body.docId.trim() : '';
+      if (!docId) {
+        res.status(400).json({ ok: false, code: 'invalid_request', error: 'Wskaż otwarty dokument (docId), który ma zostać przeładowany z dysku.' });
+        return;
+      }
+      if (req.body?.confirm !== undefined && typeof req.body.confirm !== 'boolean') {
+        res.status(400).json({ ok: false, code: 'invalid_request', error: 'Pole confirm przeładowania musi być wartością logiczną (true lub false).' });
+        return;
+      }
+      const reloaded = await hub.reloadDocument(docId, { confirm: req.body?.confirm === true });
+      res.json(withStateStamp({
+        ok: true,
+        ...reloaded,
+        logs: hub.getSessionLogs(reloaded.docId),
+      }));
+    } catch (err) {
+      if (err instanceof ReloadConfirmationRequiredError) {
+        res.status(409).json({
+          ok: false,
+          code: err.code,
+          error: err.message,
+          reason: err.message,
+          assistantChangesCount: err.assistantChangesCount,
+          assistantCommentsCount: err.assistantCommentsCount,
+          dirtyParagraphsCount: err.dirtyParagraphsCount,
+        });
+        return;
+      }
+      if (err instanceof DocumentNotFoundError) {
+        res.status(404).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof ExternalChangeError) {
+        res.status(409).json({ ok: false, code: err.code, error: err.message, externalChange: err.info });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się przeładować dokumentu z dysku.' });
+    }
+  });
+
+  app.get('/api/documents/active', requireAuth, async (req, res) => {
+    // R3h item 4: the window asks for the document it last showed; if it is open it becomes the active one.
+    const wanted = typeof req.query.docId === 'string' ? req.query.docId : '';
+    if (wanted) hub.activateDocument(wanted);
+    const activeId = hub.getActiveDocId();
+    if (!activeId) {
+      res.json({ active: null });
+      return;
+    }
+    const model = hub.getDocument(activeId);
+    if (!model) {
+      res.json({ active: null });
+      return;
+    }
+    // PR4: read the stamp before building the snapshot, so a state emitted meanwhile is never shadowed by this one.
+    const stateSeq = hub.currentStateSeq(activeId);
+    const snapshot = await hub.executeMcpTool('inspect_document', { docId: activeId });
+    const audit = hub.getAudit(activeId);
+    const externalChange = hub.checkExternalChange(activeId, 'watch');
+    res.json({
+      active: {
+        docId: activeId,
+        model,
+        snapshot,
+        audit,
+        logs: hub.getSessionLogs(activeId),
+        ...(stateSeq > 0 ? { stateSeq } : {}),
+        hubEpoch: hub.hubEpoch,
+        ...(externalChange ? { externalChange } : {}),
+      },
+    });
+  });
+
+  app.post('/api/documents/:docId/mode', requireAuth, async (req, res) => {
+    try {
+      const mode: WorkMode = req.body?.mode === 'draft' ? 'draft' : 'review';
+      const model = await hub.setWorkMode(req.params.docId, mode);
+      res.json({ ok: true, mode: model.mode, docRevision: model.docRevision });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd zmiany trybu.' });
+    }
+  });
+
+  app.post('/api/documents/:docId/manual-edit', requireAuth, async (req, res) => {
+    try {
+      const anchorId = String(req.body?.anchorId || '');
+      const newText = typeof req.body?.newText === 'string' ? req.body.newText : '';
+      const out = await hub.applyManualEdit(req.params.docId, anchorId, newText);
+      res.json(withStateStamp(out));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd ręcznej edycji.' });
+    }
+  });
+
+  app.post('/api/documents/:docId/manual-proposal/:tool(propose_insert_paragraph|propose_comment)', requireAuth, async (req, res) => {
+    try {
+      const tool = req.params.tool === 'propose_comment' ? 'propose_comment' : 'propose_insert_paragraph';
+      const result = await hub.applyLawyerProposal(tool, { ...req.body, docId: req.params.docId });
+      res.json({ tool, result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd ręcznej edycji.' });
+    }
+  });
+
+  app.post('/api/documents/:docId/changes/:changeId/:action', requireAuth, async (req, res) => {
+    try {
+      const action = req.params.action === 'reject' ? 'reject' : 'accept';
+      const out = await hub.resolveChange(req.params.docId, req.params.changeId, action);
+      res.json(withStateStamp(out));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd obsługi zmiany.' });
+    }
+  });
+
+  app.post('/api/documents/:docId/changes/:action(accept-all|reject-all)', requireAuth, async (req, res) => {
+    try {
+      const onlyAuthor = typeof req.body?.onlyAuthor === 'string' ? req.body.onlyAuthor : undefined;
+      const out = req.params.action === 'reject-all'
+        ? await hub.rejectAllChanges(req.params.docId, onlyAuthor ?? '')
+        : await hub.acceptAllChanges(req.params.docId, onlyAuthor);
+      res.json(withStateStamp(out));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd obsługi zmiany.' });
+    }
+  });
+
+  app.post('/api/documents/:docId/comments/:commentId/resolve', requireAuth, async (req, res) => {
+    try {
+      const resolved = Boolean(req.body?.resolved);
+      const out = await hub.resolveCommentThread(req.params.docId, req.params.commentId, resolved);
+      res.json(withStateStamp(out));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd aktualizacji komentarza.' });
+    }
+  });
+
+  // R4g D9: deletes a whole thread of the assistant (needs `confirm: true`; without it the answer states the numbers).
+  app.post('/api/documents/:docId/comments/:commentId/delete-thread', requireAuth, async (req, res) => {
+    try {
+      const out = await hub.deleteAssistantCommentThread(req.params.docId, req.params.commentId, req.body?.confirm === true);
+      res.json(withStateStamp({ ...out, logs: hub.getSessionLogs(req.params.docId) }));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się usunąć wątku komentarzy.' });
+    }
+  });
+
+  // R4g B5: the lawyer marks a comment of their own internal (kept out of the exports for the other side).
+  app.post('/api/documents/:docId/comments/:commentId/internal', requireAuth, async (req, res) => {
+    try {
+      const out = await hub.setCommentInternal(req.params.docId, req.params.commentId, req.body?.internal as boolean);
+      res.json(withStateStamp({ ...out, logs: hub.getSessionLogs(req.params.docId) }));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się oznaczyć komentarza.' });
+    }
+  });
+
+  // R-WC5 (G4, additive): lawyer explicitly confirms (or revokes) an author alias as their own for this document.
+  app.post('/api/documents/:docId/author-aliases', requireAuth, async (req, res) => {
+    try {
+      const alias = typeof req.body?.alias === 'string' ? req.body.alias : '';
+      if (!alias.trim()) {
+        res.status(400).json({ ok: false, code: 'invalid_request', error: 'Podaj nazwę aliasu autora (pole alias).' });
+        return;
+      }
+      if (req.body?.treatAsOwn !== undefined && typeof req.body.treatAsOwn !== 'boolean') {
+        res.status(400).json({ ok: false, code: 'invalid_request', error: 'Pole treatAsOwn musi być wartością logiczną (true lub false).' });
+        return;
+      }
+      const treatAsOwn = req.body?.treatAsOwn !== false;
+      const out = await hub.setAuthorAlias(req.params.docId, alias, treatAsOwn);
+      res.json(withStateStamp({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) }));
+    } catch (err) {
+      if (err instanceof DocumentNotFoundError) {
+        res.status(404).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się zapisać decyzji o aliasie autora.' });
+    }
+  });
+
+  app.post('/api/documents/:docId/reset', requireAuth, async (req, res) => {
+    try {
+      const out = await hub.resetToOriginal(req.params.docId);
+      res.json(withStateStamp({ ...out, logs: hub.getSessionLogs(out.model.docId) }));
+    } catch (err) {
+      if (err instanceof ExternalChangeError) {
+        res.status(409).json({ error: err.message, code: err.code, externalChange: err.info });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Nie udało się przywrócić oryginału.' });
+    }
+  });
+
+  // R-WC3 (G1 / G2): save the live session (or live window bytes) as a new standalone copy without touching modified disk files.
+  app.post(
+    '/api/documents/:docId/save-copy',
+    requireAuth,
+    express.raw({ type: 'application/octet-stream', limit: '25mb' }),
+    async (req, res) => {
+      try {
+        let windowBytes: Uint8Array | undefined;
+        if (Buffer.isBuffer(req.body) && req.body.byteLength > 0) {
+          windowBytes = new Uint8Array(req.body.buffer, req.body.byteOffset, req.body.byteLength);
+        } else if (req.body && typeof req.body === 'object' && typeof (req.body as { windowBytesBase64?: unknown }).windowBytesBase64 === 'string') {
+          const rawB64 = (req.body as { windowBytesBase64: string }).windowBytesBase64;
+          if (!/^[A-Za-z0-9+/]*={0,2}$/.test(rawB64)) {
+            res.status(400).json({ ok: false, error: 'Nieprawidłowy format windowBytesBase64.' });
+            return;
+          }
+          const buf = Buffer.from(rawB64, 'base64');
+          if (buf.byteLength > 0) windowBytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        }
+        const saved = await hub.saveSessionAsCopy(req.params.docId, windowBytes ? { windowBytes } : {});
+        res.json({ ...saved, logs: hub.getSessionLogs(req.params.docId) });
+      } catch (err) {
+        if (err instanceof DocumentNotFoundError) {
+          res.status(404).json({ ok: false, code: err.code, error: err.message });
+          return;
+        }
+        const errnoCode = (err as NodeJS.ErrnoException)?.code;
+        if (typeof errnoCode === 'string' && ['ENOSPC', 'EACCES', 'EIO', 'EROFS', 'EMFILE', 'ENFILE'].includes(errnoCode)) {
+          res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Błąd zapisu pliku kopii na dysk.' });
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'Nie udało się zapisać kopii sesji.';
+        const status = /zamknięty/i.test(msg) ? 503 : 400;
+        res.status(status).json({ ok: false, error: msg });
+      }
+    },
+  );
+
+}

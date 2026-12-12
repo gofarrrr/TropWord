@@ -439,6 +439,20 @@ test('R6b-07 reject/preserve policies, directory-named .docx refusal, deleted do
     assert.doesNotMatch(serviceSrc, /(?:from|import\s*)\s*['"]docxodus/, `service/${name}`);
     assert.doesNotMatch(serviceSrc, /(?:from|import\s*)\s*['"](?:\.\.\/)+core\/compare-versions/, `service/${name}`);
   }
+  // PR12: the HTTP layer extracted from server.ts (src/server/ and src/server/routes/) follows the same rule.
+  const serverDir = path.resolve(process.cwd(), 'src/server');
+  const scannedServerFiles: string[] = [];
+  for (const dir of [serverDir, path.join(serverDir, 'routes')]) {
+    for (const name of (await fs.readdir(dir)).filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts'))) {
+      scannedServerFiles.push(path.relative(serverDir, path.join(dir, name)));
+      const extractedSrc = await fs.readFile(path.join(dir, name), 'utf8');
+      assert.doesNotMatch(extractedSrc, /(?:from|import\s*\()\s*['"]docxodus/, `server/${name}`);
+      assert.doesNotMatch(extractedSrc, /(?:from|import\s*\()\s*['"](?:\.\.\/|\.\/)+(?:src\/)?core\/compare-versions/, `server/${name}`);
+    }
+  }
+  for (const extracted of ['cli-args.ts', 'http-guards.ts', 'browser-sessions.ts', path.join('routes', 'compare.ts'), path.join('routes', 'route-context.ts')]) {
+    assert.ok(scannedServerFiles.includes(extracted), `server/${extracted} missing from the lazy-loading check`);
+  }
   const serverSrc = await fs.readFile(path.resolve(process.cwd(), 'server.ts'), 'utf8');
   assert.doesNotMatch(serverSrc, /from ['"]docxodus/);
   assert.doesNotMatch(serverSrc, /from ['"]\.\/src\/core\/compare-versions/);
